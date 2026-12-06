@@ -47,11 +47,16 @@ def classify_model(model_id: str, tags: list[str] | None = None) -> tuple[str, s
             generation = None
     else:
         prefix = next(key for key, label in specialist_families if label == family)
-        version = re.search(re.escape(prefix) + r"-?(\d+(?:\.\d+)?)", low)
-        generation = f"{prefix}-{version.group(1)}" if version else prefix
+        generation = prefix
+        if prefix == "paligemma" and re.search(r"paligemma-?2", low):
+            generation = "paligemma-2"
+        elif prefix == "medgemma":
+            version = re.search(r"medgemma-(1\.5|1\.0)", low)
+            if version:
+                generation = f"medgemma-{version.group(1)}"
 
     variant = None
-    for token in ("26b-a4b", "31b", "27b", "12b", "9b", "7b", "4b", "2b", "1b", "e2b", "e4b", "270m"):
+    for token in ("26b-a4b", "e2b", "e4b", "31b", "27b", "12b", "9b", "7b", "4b", "2b", "1b", "270m"):
         if token in low:
             variant = token.upper()
             break
