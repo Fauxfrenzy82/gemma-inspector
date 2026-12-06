@@ -1,0 +1,63 @@
+"""Run initial ingestion and refresh the research registry every 24 hours."""
+from __future__ import annotations
+
+import logging
+import os
+import time
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+
+from app.db import SessionLocal, init_db
+from app.models import IngestionRun
+from app.collectors.runner import run_ingestion
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+CHECK_SECONDS = int(os.getenv("INGEST_CHECK_SECONDS", "300"))
+INTERVAL_HOURS = int(os.getenv("INGEST_INTERVAL_HOURS", "24"))
+STALE_RUNNING_HOURS = int(os.getenv("INGEST_STALE_RUNNING_HOURS", "6"))
+ERROR_RETRY_HOURS = int(os.getenv("INGEST_ERROR_RETRY_HOURS", "6"))
+
+
+def as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def due_to_run() -> tuple[bool, str]:
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        latest = db.scalar(select(IngestionRun).order_by(IngestionRun.started_at.desc()).limit(1))
+        if latest is None:
+            return True, "bootstrap"
+        started = as_utc(latest.started_at)
+        age = now - started
+        if latest.status == "running":
+            if age >= timedelta(hours=STALE_RUNNING_HOURS):
+                return True, "stale-recovery"
+            return False, "already-running"
+        interval = ERROR_RETRY_HOURS if latest.status == "completed_with_errors" else INTERVAL_HOURS
+        if age >= timedelta(hours=interval):
+            return True, "scheduled"
+        return False, "fresh"
+
+
+def main() -> None:
+    init_db()
+    logging.info("Research scheduler online; interval=%sh check=%ss", INTERVAL_HOURS, CHECK_SECONDS)
+    while True:
+        try:
+            due, trigger = due_to_run()
+            if due:
+                logging.info("Starting ingestion trigger=%s", trigger)
+                with SessionLocal() as db:
+                    run = run_ingestion(db, trigger=trigger)
+                    logging.info("Ingestion run=%s status=%s summary=%s", run.id, run.status, run.summary)
+                    if run.errors_json and run.errors_json != "[]":
+                        logging.warning("Ingestion errors: %s", run.errors_json[:12000])
+        except Exception:
+            logging.exception("Scheduler cycle failed")
+        time.sleep(CHECK_SECONDS)
+
+
+if __name__ == "__main__":
+    main()
