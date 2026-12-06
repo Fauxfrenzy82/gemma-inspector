@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, BigInteger
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, BigInteger
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db import Base
 
@@ -79,6 +79,36 @@ class ModelFile(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     model: Mapped[ModelRecord] = relationship(back_populates="files")
     __table_args__ = (UniqueConstraint("model_id", "path", name="uq_model_file_path"),)
+
+
+class ArchitectureProfile(Base):
+    __tablename__ = "architecture_profiles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    model_id: Mapped[int] = mapped_column(ForeignKey("models.id", ondelete="CASCADE"), unique=True, index=True)
+    source_file_id: Mapped[int | None] = mapped_column(ForeignKey("model_files.id", ondelete="SET NULL"), nullable=True)
+    model_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    architectures_json: Mapped[str] = mapped_column(Text, default="[]")
+    config_json: Mapped[str] = mapped_column(Text, default="{}")
+    hidden_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    num_hidden_layers: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    intermediate_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    num_attention_heads: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    num_key_value_heads: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    head_dim: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    vocab_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_position_embeddings: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sliding_window: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rope_theta: Mapped[float | None] = mapped_column(Float, nullable=True)
+    hidden_activation: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    norm_epsilon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    num_experts: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    experts_per_token: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tie_word_embeddings: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    vision_config_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    audio_config_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    estimated_total_parameters: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    estimated_active_parameters: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    parsed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class TensorRecord(Base):
