@@ -70,6 +70,7 @@ def main() -> None:
     init_db()
     logging.info("Research scheduler online; interval=%sh check=%ss", INTERVAL_HOURS, CHECK_SECONDS)
     while True:
+        sleep_seconds = CHECK_SECONDS
         try:
             due, trigger = due_to_run()
             if due:
@@ -79,9 +80,13 @@ def main() -> None:
                     logging.info("Ingestion run=%s status=%s summary=%s", run.id, run.status, run.summary)
                     if run.errors_json and run.errors_json != "[]":
                         logging.warning("Ingestion errors: %s", run.errors_json[:12000])
+            elif trigger == "already-running":
+                # A run left by a previous container may have been killed during a deploy.
+                # Recheck shortly rather than waiting the full idle polling interval.
+                sleep_seconds = max(60, STALE_RUNNING_MINUTES * 60 + 10)
         except Exception:
             logging.exception("Scheduler cycle failed")
-        time.sleep(CHECK_SECONDS)
+        time.sleep(sleep_seconds)
 
 
 if __name__ == "__main__":
