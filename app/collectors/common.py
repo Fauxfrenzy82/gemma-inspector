@@ -38,7 +38,7 @@ def classify_model(model_id: str, tags: list[str] | None = None) -> tuple[str, s
     )
     family = next((label for key, label in specialist_families if key in low), "Gemma")
     if family == "Gemma":
-        match = re.search(r"gemma-(4|3n|3|2|1(?:\\.1)?)", low)
+        match = re.search(r"gemma-(4|3n|3|2|1(?:\.1)?)", low)
         if match:
             generation = f"gemma-{match.group(1)}"
         elif re.search(r"/gemma(?:-|$)", low):
@@ -47,7 +47,7 @@ def classify_model(model_id: str, tags: list[str] | None = None) -> tuple[str, s
             generation = None
     else:
         prefix = next(key for key, label in specialist_families if label == family)
-        version = re.search(re.escape(prefix) + r"-?(\\d+(?:\\.\\d+)?)", low)
+        version = re.search(re.escape(prefix) + r"-?(\d+(?:\.\d+)?)", low)
         generation = f"{prefix}-{version.group(1)}" if version else prefix
 
     variant = None
