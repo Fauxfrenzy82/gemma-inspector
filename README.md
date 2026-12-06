@@ -9,7 +9,7 @@ Evidence-first technical research and reverse-engineering platform for Google's 
 ## What it collects
 - Public Google Gemma model repositories from Hugging Face.
 - Model cards, configuration, tokenizer/processor/chat-template files and Safetensors index metadata.
-- Safetensors tensor headers using HTTP byte-range requests: tensor names, shapes, dtypes, parameter counts and data offsets without downloading model weights.
+- Safetensors tensor headers using HTTP byte-range requests: tensor names, shapes, dtypes, parameter counts and data offsets without downloading model weights. Model configs are normalized into architecture profiles (layers, hidden size, attention heads, KV heads, context, MoE experts, vision/audio configuration and related fields).
 - Official Google / Google DeepMind documentation.
 - Relevant arXiv papers, including extracted PDF text.
 - Selected Gemma-related implementation source files from GitHub.
@@ -28,6 +28,8 @@ Evidence-first technical research and reverse-engineering platform for Google's 
 - /ready — database connectivity and storage health
 - /api/stats — collection and storage statistics
 - /api/models — discovered models
+- /api/architectures — normalized architecture configurations and tensor-derived parameter summaries
+- /api/models/{id}/architecture — full parsed architecture profile
 - /api/models/{id} — model metadata and artifacts
 - /api/tensors — tensor inventory
 - /api/documents — research documents
