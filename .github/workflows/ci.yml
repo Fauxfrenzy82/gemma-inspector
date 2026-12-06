@@ -19,5 +19,5 @@ jobs:
           tar -xJf /tmp/source.tar.xz -C /tmp
           cp -a /tmp/gemma-inspector/. .
       - run: pip install -r requirements.txt pytest
-      - run: python -m compileall -q app worker.py tools tests
+      - run: python -m compileall -q app worker.py tools tests boot.py scheduler.py
       - run: pytest -q
