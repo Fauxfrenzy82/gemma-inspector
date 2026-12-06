@@ -23,10 +23,36 @@ def html_to_text(html: str) -> str:
 
 def classify_model(model_id: str, tags: list[str] | None = None) -> tuple[str, str | None, str | None]:
     low = model_id.lower()
-    generation = next((g for g in ("gemma-4", "gemma-3n", "gemma-3", "gemma-2", "gemma") if g in low), None)
+    specialist_families = (
+        ("medgemma", "MedGemma"),
+        ("paligemma", "PaliGemma"),
+        ("codegemma", "CodeGemma"),
+        ("functiongemma", "FunctionGemma"),
+        ("embeddinggemma", "EmbeddingGemma"),
+        ("shieldgemma", "ShieldGemma"),
+        ("datagemma", "DataGemma"),
+        ("recurrentgemma", "RecurrentGemma"),
+        ("translategemma", "TranslateGemma"),
+        ("diffusiongemma", "DiffusionGemma"),
+        ("cellgemma", "CellGemma"),
+    )
+    family = next((label for key, label in specialist_families if key in low), "Gemma")
+    if family == "Gemma":
+        match = re.search(r"gemma-(4|3n|3|2|1(?:\\.1)?)", low)
+        if match:
+            generation = f"gemma-{match.group(1)}"
+        elif re.search(r"/gemma(?:-|$)", low):
+            generation = "gemma-1"
+        else:
+            generation = None
+    else:
+        prefix = next(key for key, label in specialist_families if label == family)
+        version = re.search(re.escape(prefix) + r"-?(\\d+(?:\\.\\d+)?)", low)
+        generation = f"{prefix}-{version.group(1)}" if version else prefix
+
     variant = None
-    for token in ("e2b", "e4b", "26b-a4b", "31b", "27b", "12b", "9b", "7b", "4b", "2b", "1b", "270m"):
+    for token in ("26b-a4b", "31b", "27b", "12b", "9b", "7b", "4b", "2b", "1b", "e2b", "e4b", "270m"):
         if token in low:
             variant = token.upper()
             break
-    return "Gemma", generation, variant
+    return family, generation, variant
