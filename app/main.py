@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Depends, Header, HTTPException, BackgroundTasks
+import logging
 from pydantic import BaseModel, Field
 import json
 from fastapi.responses import HTMLResponse
@@ -9,6 +10,9 @@ from app.db import init_db, get_db, SessionLocal
 from app.models import (ModelRecord, Source, ResearchDocument, IngestionRun, ModelFile, TensorRecord, EvidenceFinding, Experiment, BenchmarkResult)
 from app.collectors.runner import run_ingestion
 from app.services.storage import database_bytes
+
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 app = FastAPI(title=settings.app_name, version="0.1.0", description="Evidence-first Gemma model research registry")
 
