@@ -15,7 +15,7 @@ from app.collectors.runner import run_ingestion
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
-CHECK_SECONDS = int(os.getenv("INGEST_CHECK_SECONDS", "300"))
+CHECK_SECONDS = int(os.getenv("INGEST_CHECK_SECONDS", "3600"))
 INTERVAL_HOURS = int(os.getenv("INGEST_INTERVAL_HOURS", "24"))
 STALE_RUNNING_MINUTES = int(os.getenv("INGEST_STALE_RUNNING_MINUTES", "1"))
 ERROR_RETRY_HOURS = int(os.getenv("INGEST_ERROR_RETRY_HOURS", "6"))
