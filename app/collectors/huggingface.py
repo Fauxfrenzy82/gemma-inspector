@@ -35,7 +35,7 @@ class HuggingFaceCollector:
         response = self.client.get(f"{HF_API}/models", params=params)
         response.raise_for_status()
         data = response.json()
-        return [m for m in data if "gemma" in m.get("modelId", "").lower()]
+        return [m for m in data if "gemma" in (m.get("modelId") or m.get("id") or "").lower()]
 
     def list_files(self, model_id: str) -> list[dict[str, Any]]:
         response = self.client.get(f"{HF_API}/models/{model_id}")
@@ -85,6 +85,9 @@ class HuggingFaceCollector:
                     run.files_seen += 1
                     if path.endswith(".safetensors"):
                         self._upsert_weight_metadata(db, record, path, sibling)
+                        # SessionLocal disables autoflush; persist the ModelFile before querying it
+                        # from the header inspector.
+                        db.flush()
                         self._inspect_tensor_header(db, record, path)
                     elif path in TEXT_ARTIFACT_NAMES or path.endswith(".safetensors.index.json"):
                         content = self.fetch_small_file(model_id, path)
@@ -100,14 +103,22 @@ class HuggingFaceCollector:
 
     def _upsert_weight_metadata(self, db: Session, record: ModelRecord, path: str, sibling: dict[str, Any]) -> None:
         existing = db.scalar(select(ModelFile).where(ModelFile.model_id == record.id, ModelFile.path == path))
-        metadata = {"weights_downloaded": False, "inspection": "header/index metadata only",
-                    "lfs": sibling.get("lfs"), "size_bytes": sibling.get("size")}
+        lfs = sibling.get("lfs") or {}
+        size_bytes = int(sibling.get("size") or lfs.get("size") or 0)
+        metadata = {
+            "weights_downloaded": False,
+            "inspection": "Safetensors header/index metadata only",
+            "lfs": lfs,
+            "hub_size_bytes": size_bytes,
+            "lfs_oid": lfs.get("oid"),
+            "pointer_size": lfs.get("pointerSize"),
+        }
         if existing is None:
             db.add(ModelFile(model_id=record.id, path=path, file_type="safetensors_weights_reference",
-                             size_bytes=int(sibling.get("size") or 0), metadata_json=json_text(metadata),
+                             size_bytes=size_bytes, metadata_json=json_text(metadata),
                              source_url=f"{HF_WEB}/{record.model_id}/blob/main/{path}"))
         else:
-            existing.size_bytes = int(sibling.get("size") or 0)
+            existing.size_bytes = size_bytes
             existing.metadata_json = json_text(metadata)
 
 
