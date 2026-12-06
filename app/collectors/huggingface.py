@@ -31,31 +31,34 @@ class HuggingFaceCollector:
                                    headers={"User-Agent": settings.user_agent})
 
     def discover_models(self) -> list[dict[str, Any]]:
-        # Query the principal Google Gemma lineages separately. This avoids a
-        # newest-only search starving older generations and specialist branches.
+        # Search fully-qualified Google model namespaces. The Hub's generic
+        # author=google + search=gemma query can be dominated by the newest
+        # Gemma 4 checkpoints, so query each official lineage explicitly.
         terms = (
-            "gemma", "gemma-1", "gemma-2", "gemma-3", "gemma-3n", "gemma-4",
-            "paligemma", "codegemma", "functiongemma", "embeddinggemma",
-            "shieldgemma", "datagemma", "recurrentgemma", "translategemma",
-            "diffusiongemma", "cellgemma", "medgemma",
+            "google/gemma", "google/paligemma", "google/codegemma",
+            "google/functiongemma", "google/embeddinggemma", "google/shieldgemma",
+            "google/datagemma", "google/recurrentgemma", "google/translategemma",
+            "google/diffusiongemma", "google/cellgemma", "google/medgemma",
+            "google-deepmind/gemma", "google-deepmind/paligemma",
         )
         found: dict[str, dict[str, Any]] = {}
-        for author in ("google", "google-deepmind"):
-            for term in terms:
-                params = {
-                    "author": author,
-                    "search": term,
-                    "limit": min(100, max(20, settings.max_models_per_run)),
-                    "full": "true",
-                    "sort": "lastModified",
-                    "direction": "-1",
-                }
-                response = self.client.get(f"{HF_API}/models", params=params)
-                response.raise_for_status()
-                for item in response.json():
-                    model_id = item.get("modelId") or item.get("id")
-                    if model_id and "gemma" in model_id.lower():
-                        found[model_id] = item
+        for term in terms:
+            params = {
+                "search": term,
+                "limit": 100,
+                "full": "true",
+                "sort": "lastModified",
+                "direction": "-1",
+            }
+            response = self.client.get(f"{HF_API}/models", params=params)
+            response.raise_for_status()
+            for item in response.json():
+                model_id = item.get("modelId") or item.get("id")
+                if not model_id:
+                    continue
+                low = model_id.lower()
+                if low.startswith(("google/", "google-deepmind/")) and "gemma" in low:
+                    found[model_id] = item
         models = sorted(
             found.values(),
             key=lambda item: item.get("lastModified") or "",
