@@ -22,3 +22,15 @@ def test_safetensors_header_format_basics():
     size = struct.unpack("<Q", blob[:8])[0]
     parsed = json.loads(blob[8:8 + size])
     assert parsed["layer.weight"]["shape"] == [2, 3]
+
+
+def test_classify_base_generations_and_efficient_variants():
+    assert classify_model("google/gemma-3-1b-it")[1:] == ("gemma-3", "1B")
+    assert classify_model("google/gemma-4-E2B-it")[1:] == ("gemma-4", "E2B")
+
+
+def test_classify_specialist_families_without_mislabeling_as_base_gemma():
+    family, generation, variant = classify_model("google/diffusiongemma-26B-A4B-it")
+    assert family == "DiffusionGemma"
+    assert generation == "diffusiongemma"
+    assert variant == "26B-A4B"
