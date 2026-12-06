@@ -1,0 +1,21 @@
+name: Gemma research ingestion
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Trigger ingestion
+        env:
+          RENDER_URL: ${{ secrets.RENDER_URL }}
+          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+        run: |
+          test -n "$RENDER_URL" || (echo "Missing RENDER_URL" && exit 1)
+          test -n "$INGEST_TOKEN" || (echo "Missing INGEST_TOKEN" && exit 1)
+          curl --fail --silent --show-error --max-time 60 --retry 5 --retry-delay 15 --retry-connrefused \
+            -X POST "${RENDER_URL%/}/api/ingest" \
+            -H "Authorization: Bearer ${INGEST_TOKEN}" \
+            -H "Content-Type: application/json"
