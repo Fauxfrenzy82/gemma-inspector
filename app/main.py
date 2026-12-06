@@ -65,8 +65,15 @@ def authorize(authorization: str | None) -> None:
 
 
 @app.get("/health")
-def health(db: Session = Depends(get_db)):
-    return {"status": "ok", "service": settings.app_name, "database": "connected",
+def health():
+    # Liveness only: the Render heartbeat should not wake the database compute.
+    return {"status": "ok", "service": settings.app_name}
+
+
+@app.get("/ready")
+def ready(db: Session = Depends(get_db)):
+    # Readiness check: verifies PostgreSQL connectivity and reports storage usage.
+    return {"status": "ready", "database": "connected",
             "database_bytes": database_bytes(db), "storage_budget_bytes": settings.storage_budget_bytes}
 
 
