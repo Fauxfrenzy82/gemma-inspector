@@ -18,9 +18,9 @@ Evidence-first technical research and reverse-engineering platform for Google's 
 ## Runtime
 - FastAPI application and JSON API.
 - PostgreSQL via Neon.
-- Persistent scheduler checks every five minutes and runs an initial ingestion on an empty database, then refreshes every 24 hours. Failed runs are retried after six hours; stale runs are recovered after six hours.
+- Persistent scheduler checks every five minutes and runs an initial ingestion on an empty database, then refreshes every 24 hours. Failed runs are retried after six hours; interrupted runs are recovered after one minute.
 - GitHub Actions runs a 10-minute heartbeat against /health to keep the free Render web service awake.
-- GitHub Actions CI reconstructs the compressed source bundle and runs compilation plus tests.
+- GitHub Actions CI tests the actual source tree on every push and pull request.
 
 ## Main endpoints
 - / — research dashboard
@@ -37,10 +37,10 @@ Evidence-first technical research and reverse-engineering platform for Google's 
 - /docs — interactive API documentation
 
 ## Storage policy
-The Neon project has a **1 GiB logical-size limit**. Application ingestion is capped at **900 MiB**, preserving headroom for indexes and database overhead. Text, model metadata, configurations, source snapshots and tensor inventories are stored. Full multi-gigabyte model weight payloads are not copied into the database; the original model files remain referenced at their source repositories.
+The Neon project has a **1 GiB logical-size limit**. Application ingestion is capped at **900 MiB**, preserving headroom for indexes and database overhead. Text, model metadata, configurations, source snapshots and tensor inventories are stored. Full multi-gigabyte model weight payloads are not copied into the database; original weight files remain referenced at their source repositories.
 
 ## Research integrity
 Evidence is classified as verified, officially documented, experimentally observed, inferred, or unknown. The project does not claim access to Google's undisclosed training datasets or private infrastructure.
 
-## Source packaging
-The full Python source, tests, SQL schema and research documentation are stored in source-bundle/ as a compressed XZ archive split into ordered Base64 segments. The root Dockerfile reconstructs and installs the source during image build.
+## Source layout
+The application, collectors, SQL schema, tests, tools and research methodology are maintained as ordinary, inspectable files in the repository. source-bundle/ retains the original compressed bootstrap snapshot for reproducibility; the Docker build uses the root source tree.
