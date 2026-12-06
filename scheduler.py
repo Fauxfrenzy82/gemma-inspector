@@ -25,16 +25,29 @@ def as_utc(value: datetime) -> datetime:
 
 def due_to_run() -> tuple[bool, str]:
     now = datetime.now(timezone.utc)
+    stale_cutoff = now - timedelta(minutes=STALE_RUNNING_MINUTES)
     with SessionLocal() as db:
+        stale_runs = db.scalars(
+            select(IngestionRun).where(
+                IngestionRun.status == "running",
+                IngestionRun.started_at < stale_cutoff,
+            )
+        ).all()
+        for stale in stale_runs:
+            stale.status = "interrupted"
+            stale.finished_at = now
+            stale.summary = (stale.summary + " | interrupted by process restart").strip(" |")
+        if stale_runs:
+            db.commit()
+
         latest = db.scalar(select(IngestionRun).order_by(IngestionRun.started_at.desc()).limit(1))
         if latest is None:
             return True, "bootstrap"
         started = as_utc(latest.started_at)
         age = now - started
         if latest.status == "running":
-            if age >= timedelta(minutes=STALE_RUNNING_MINUTES):
-                return True, "stale-recovery"
             return False, "already-running"
+
         force_once = os.getenv("INGEST_FORCE_ONCE", "false").lower() in {"1", "true", "yes"}
         if force_once:
             already_forced = db.scalar(
@@ -42,6 +55,9 @@ def due_to_run() -> tuple[bool, str]:
             )
             if already_forced is None:
                 return True, "forced-refresh"
+
+        if latest.status == "interrupted":
+            return True, "stale-recovery"
         interval = ERROR_RETRY_HOURS if latest.status == "completed_with_errors" else INTERVAL_HOURS
         if age >= timedelta(hours=interval):
             return True, "scheduled"
