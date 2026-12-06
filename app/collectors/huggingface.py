@@ -30,12 +30,37 @@ class HuggingFaceCollector:
                                    headers={"User-Agent": settings.user_agent})
 
     def discover_models(self) -> list[dict[str, Any]]:
-        params = {"author": "google", "search": "gemma", "limit": settings.max_models_per_run,
-                  "full": "true", "sort": "lastModified", "direction": "-1"}
-        response = self.client.get(f"{HF_API}/models", params=params)
-        response.raise_for_status()
-        data = response.json()
-        return [m for m in data if "gemma" in (m.get("modelId") or m.get("id") or "").lower()]
+        # Query the principal Google Gemma lineages separately. This avoids a
+        # newest-only search starving older generations and specialist branches.
+        terms = (
+            "gemma", "gemma-1", "gemma-2", "gemma-3", "gemma-3n", "gemma-4",
+            "paligemma", "codegemma", "functiongemma", "embeddinggemma",
+            "shieldgemma", "datagemma", "recurrentgemma", "translategemma",
+            "diffusiongemma", "cellgemma", "medgemma",
+        )
+        found: dict[str, dict[str, Any]] = {}
+        for author in ("google", "google-deepmind"):
+            for term in terms:
+                params = {
+                    "author": author,
+                    "search": term,
+                    "limit": min(100, max(20, settings.max_models_per_run)),
+                    "full": "true",
+                    "sort": "lastModified",
+                    "direction": "-1",
+                }
+                response = self.client.get(f"{HF_API}/models", params=params)
+                response.raise_for_status()
+                for item in response.json():
+                    model_id = item.get("modelId") or item.get("id")
+                    if model_id and "gemma" in model_id.lower():
+                        found[model_id] = item
+        models = sorted(
+            found.values(),
+            key=lambda item: item.get("lastModified") or "",
+            reverse=True,
+        )
+        return models[:settings.max_models_per_run]
 
     def list_files(self, model_id: str) -> list[dict[str, Any]]:
         response = self.client.get(f"{HF_API}/models/{model_id}")
