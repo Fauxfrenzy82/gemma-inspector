@@ -24,7 +24,8 @@ Evidence-first technical research and reverse-engineering platform for Google's 
 
 ## Main endpoints
 - / — research dashboard
-- /health — service and database health
+- /health — lightweight service liveness (used by the Render heartbeat)
+- /ready — database connectivity and storage health
 - /api/stats — collection and storage statistics
 - /api/models — discovered models
 - /api/models/{id} — model metadata and artifacts
