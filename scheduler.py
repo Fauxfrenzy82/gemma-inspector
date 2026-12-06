@@ -15,7 +15,7 @@ from app.collectors.runner import run_ingestion
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 CHECK_SECONDS = int(os.getenv("INGEST_CHECK_SECONDS", "300"))
 INTERVAL_HOURS = int(os.getenv("INGEST_INTERVAL_HOURS", "24"))
-STALE_RUNNING_HOURS = int(os.getenv("INGEST_STALE_RUNNING_HOURS", "6"))
+STALE_RUNNING_MINUTES = int(os.getenv("INGEST_STALE_RUNNING_MINUTES", "1"))
 ERROR_RETRY_HOURS = int(os.getenv("INGEST_ERROR_RETRY_HOURS", "6"))
 
 
@@ -32,7 +32,7 @@ def due_to_run() -> tuple[bool, str]:
         started = as_utc(latest.started_at)
         age = now - started
         if latest.status == "running":
-            if age >= timedelta(hours=STALE_RUNNING_HOURS):
+            if age >= timedelta(minutes=STALE_RUNNING_MINUTES):
                 return True, "stale-recovery"
             return False, "already-running"
         interval = ERROR_RETRY_HOURS if latest.status == "completed_with_errors" else INTERVAL_HOURS
