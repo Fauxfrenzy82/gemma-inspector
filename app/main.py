@@ -7,7 +7,7 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.db import init_db, get_db, SessionLocal
-from app.models import (ModelRecord, Source, ResearchDocument, IngestionRun, ModelFile, TensorRecord, EvidenceFinding, Experiment, BenchmarkResult)
+from app.models import (ModelRecord, Source, ResearchDocument, IngestionRun, ModelFile, TensorRecord, ArchitectureProfile, EvidenceFinding, Experiment, BenchmarkResult)
 from app.collectors.runner import run_ingestion
 from app.services.storage import database_bytes
 
@@ -95,6 +95,91 @@ def models(limit: int = 100, db: Session = Depends(get_db)):
     return [{"model_id": x.model_id, "generation": x.generation, "variant": x.variant,
              "license": x.license, "downloads": x.downloads, "likes": x.likes,
              "last_modified": x.last_modified, "source_url": x.source_url} for x in rows]
+
+
+@app.get("/api/architectures")
+def architectures(limit: int = 100, db: Session = Depends(get_db)):
+    tensor_stats = (
+        select(
+            ModelFile.model_id.label("model_id"),
+            func.count(TensorRecord.id).label("tensor_count"),
+            func.coalesce(func.sum(TensorRecord.estimated_parameters), 0).label("tensor_parameter_sum"),
+        )
+        .join(TensorRecord, TensorRecord.model_file_id == ModelFile.id)
+        .group_by(ModelFile.model_id)
+        .subquery()
+    )
+    query = (
+        select(ArchitectureProfile, ModelRecord.model_id, tensor_stats.c.tensor_count,
+               tensor_stats.c.tensor_parameter_sum)
+        .join(ModelRecord, ModelRecord.id == ArchitectureProfile.model_id)
+        .outerjoin(tensor_stats, tensor_stats.c.model_id == ModelRecord.id)
+        .order_by(ModelRecord.generation.desc(), ModelRecord.model_id)
+        .limit(min(limit, 500))
+    )
+    rows = db.execute(query).all()
+    return [{
+        "model_id": model_id,
+        "model_type": profile.model_type,
+        "architectures": profile.architectures_json,
+        "hidden_size": profile.hidden_size,
+        "layers": profile.num_hidden_layers,
+        "intermediate_size": profile.intermediate_size,
+        "attention_heads": profile.num_attention_heads,
+        "key_value_heads": profile.num_key_value_heads,
+        "head_dim": profile.head_dim,
+        "vocab_size": profile.vocab_size,
+        "context_length": profile.max_position_embeddings,
+        "sliding_window": profile.sliding_window,
+        "rope_theta": profile.rope_theta,
+        "activation": profile.hidden_activation,
+        "norm_epsilon": profile.norm_epsilon,
+        "experts": profile.num_experts,
+        "experts_per_token": profile.experts_per_token,
+        "tie_word_embeddings": profile.tie_word_embeddings,
+        "vision_config": profile.vision_config_json,
+        "audio_config": profile.audio_config_json,
+        "config_parameter_estimate": profile.estimated_total_parameters,
+        "active_parameter_estimate": profile.estimated_active_parameters,
+        "tensor_count": tensor_count or 0,
+        "tensor_parameter_sum": tensor_parameter_sum or 0,
+        "parsed_at": profile.parsed_at.isoformat() if profile.parsed_at else None,
+    } for profile, model_id, tensor_count, tensor_parameter_sum in rows]
+
+
+@app.get("/api/models/{model_pk}/architecture")
+def model_architecture(model_pk: int, db: Session = Depends(get_db)):
+    model = db.get(ModelRecord, model_pk)
+    if model is None:
+        raise HTTPException(404, "Model not found")
+    profile = db.scalar(select(ArchitectureProfile).where(ArchitectureProfile.model_id == model.id))
+    if profile is None:
+        raise HTTPException(404, "Architecture configuration not ingested")
+    return {
+        "model_id": model.model_id,
+        "model_type": profile.model_type,
+        "architectures": profile.architectures_json,
+        "config": profile.config_json,
+        "hidden_size": profile.hidden_size,
+        "layers": profile.num_hidden_layers,
+        "intermediate_size": profile.intermediate_size,
+        "attention_heads": profile.num_attention_heads,
+        "key_value_heads": profile.num_key_value_heads,
+        "head_dim": profile.head_dim,
+        "vocab_size": profile.vocab_size,
+        "context_length": profile.max_position_embeddings,
+        "sliding_window": profile.sliding_window,
+        "rope_theta": profile.rope_theta,
+        "activation": profile.hidden_activation,
+        "norm_epsilon": profile.norm_epsilon,
+        "experts": profile.num_experts,
+        "experts_per_token": profile.experts_per_token,
+        "vision_config": profile.vision_config_json,
+        "audio_config": profile.audio_config_json,
+        "config_parameter_estimate": profile.estimated_total_parameters,
+        "active_parameter_estimate": profile.estimated_active_parameters,
+        "parsed_at": profile.parsed_at.isoformat() if profile.parsed_at else None,
+    }
 
 
 @app.get("/api/documents")
