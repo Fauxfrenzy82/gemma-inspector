@@ -35,6 +35,13 @@ def due_to_run() -> tuple[bool, str]:
             if age >= timedelta(minutes=STALE_RUNNING_MINUTES):
                 return True, "stale-recovery"
             return False, "already-running"
+        force_once = os.getenv("INGEST_FORCE_ONCE", "false").lower() in {"1", "true", "yes"}
+        if force_once:
+            already_forced = db.scalar(
+                select(IngestionRun.id).where(IngestionRun.trigger == "forced-refresh").limit(1)
+            )
+            if already_forced is None:
+                return True, "forced-refresh"
         interval = ERROR_RETRY_HOURS if latest.status == "completed_with_errors" else INTERVAL_HOURS
         if age >= timedelta(hours=interval):
             return True, "scheduled"
