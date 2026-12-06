@@ -18,7 +18,7 @@ Evidence-first technical research and reverse-engineering platform for Google's 
 ## Runtime
 - FastAPI application and JSON API.
 - PostgreSQL via Neon.
-- Persistent scheduler checks every five minutes and runs an initial ingestion on an empty database, then refreshes every 24 hours. Failed runs are retried after six hours; interrupted runs are recovered after one minute.
+- Persistent scheduler runs an initial ingestion on an empty database, then refreshes every 24 hours. It checks for new work hourly while idle and rechecks a possibly interrupted run shortly after startup. Failed runs are retried after six hours.
 - GitHub Actions runs a 10-minute heartbeat against /health to keep the free Render web service awake.
 - GitHub Actions CI tests the actual source tree on every push and pull request.
 
