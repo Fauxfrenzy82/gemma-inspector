@@ -1,0 +1,3 @@
+-- SQLAlchemy creates the same schema on first boot. This file is the human-readable schema entry point.
+-- Tables: models, model_files, tensor_inventory, sources, research_documents,
+-- evidence_findings, ingestion_runs. See app/models.py for full constraints and indexes.

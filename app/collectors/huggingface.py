@@ -1,0 +1,228 @@
+from __future__ import annotations
+import base64
+import hashlib
+import json
+import math
+import struct
+from typing import Any
+import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from app.config import settings
+from app.models import ModelRecord, ModelFile, TensorRecord
+from app.collectors.common import classify_model, json_text, sha256_text
+from app.services.storage import ensure_budget
+
+HF_API = "https://huggingface.co/api"
+HF_WEB = "https://huggingface.co"
+TEXT_ARTIFACT_NAMES = {
+    "README.md", "config.json", "generation_config.json", "tokenizer.json",
+    "tokenizer_config.json", "special_tokens_map.json", "processor_config.json",
+    "preprocessor_config.json", "chat_template.jinja", "model.safetensors.index.json",
+    "added_tokens.json", "vocab.json", "merges.txt", "audio_processor_config.json",
+    "video_preprocessor_config.json", "chat_template.json",
+}
+
+
+class HuggingFaceCollector:
+    def __init__(self) -> None:
+        self.client = httpx.Client(timeout=settings.http_timeout_seconds, follow_redirects=True,
+                                   headers={"User-Agent": settings.user_agent})
+
+    def discover_models(self) -> list[dict[str, Any]]:
+        params = {"author": "google", "search": "gemma", "limit": settings.max_models_per_run,
+                  "full": "true", "sort": "lastModified", "direction": "-1"}
+        response = self.client.get(f"{HF_API}/models", params=params)
+        response.raise_for_status()
+        data = response.json()
+        return [m for m in data if "gemma" in m.get("modelId", "").lower()]
+
+    def list_files(self, model_id: str) -> list[dict[str, Any]]:
+        response = self.client.get(f"{HF_API}/models/{model_id}")
+        response.raise_for_status()
+        return response.json().get("siblings", [])
+
+    def fetch_small_file(self, model_id: str, path: str) -> str | None:
+        url = f"{HF_WEB}/{model_id}/raw/main/{path}"
+        response = self.client.get(url)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        if len(response.content) > settings.max_artifact_bytes:
+            return None
+        return response.text
+
+    def ingest(self, db: Session, run) -> None:
+        models = self.discover_models()
+        for item in models:
+            model_id = item.get("modelId") or item.get("id")
+            if not model_id:
+                continue
+            run.models_seen += 1
+            family, generation, variant = classify_model(model_id, item.get("tags"))
+            record = db.scalar(select(ModelRecord).where(ModelRecord.model_id == model_id))
+            if record is None:
+                record = ModelRecord(model_id=model_id, source_url=f"{HF_WEB}/{model_id}")
+                db.add(record)
+            record.family = family
+            record.generation = generation
+            record.revision = item.get("sha")
+            record.variant = variant
+            record.pipeline_tag = item.get("pipeline_tag")
+            record.library_name = item.get("library_name")
+            record.license = (item.get("cardData") or {}).get("license")
+            record.downloads = item.get("downloads")
+            record.likes = item.get("likes")
+            record.last_modified = item.get("lastModified")
+            record.raw_metadata = json_text(item)
+            db.flush()
+            try:
+                siblings = self.list_files(model_id)
+                for sibling in siblings:
+                    path = sibling.get("rfilename", "")
+                    if not path:
+                        continue
+                    run.files_seen += 1
+                    if path.endswith(".safetensors"):
+                        self._upsert_weight_metadata(db, record, path, sibling)
+                        self._inspect_tensor_header(db, record, path)
+                    elif path in TEXT_ARTIFACT_NAMES or path.endswith(".safetensors.index.json"):
+                        content = self.fetch_small_file(model_id, path)
+                        if content is not None:
+                            self._upsert_text_file(db, record, path, content, sibling)
+                    elif path.endswith(("spiece.model", "tokenizer.model")):
+                        self._upsert_binary_tokenizer(db, record, path, sibling)
+                db.commit()
+            except Exception as exc:  # keep one unavailable model from aborting the full catalogue
+                db.rollback()
+                run.errors.append(f"HF {model_id}: {type(exc).__name__}: {exc}")
+        db.commit()
+
+    def _upsert_weight_metadata(self, db: Session, record: ModelRecord, path: str, sibling: dict[str, Any]) -> None:
+        existing = db.scalar(select(ModelFile).where(ModelFile.model_id == record.id, ModelFile.path == path))
+        metadata = {"weights_downloaded": False, "inspection": "header/index metadata only",
+                    "lfs": sibling.get("lfs"), "size_bytes": sibling.get("size")}
+        if existing is None:
+            db.add(ModelFile(model_id=record.id, path=path, file_type="safetensors_weights_reference",
+                             size_bytes=int(sibling.get("size") or 0), metadata_json=json_text(metadata),
+                             source_url=f"{HF_WEB}/{record.model_id}/blob/main/{path}"))
+        else:
+            existing.size_bytes = int(sibling.get("size") or 0)
+            existing.metadata_json = json_text(metadata)
+
+
+
+    def _upsert_binary_tokenizer(self, db: Session, record: ModelRecord, path: str, sibling: dict[str, Any]) -> None:
+        url = f"{HF_WEB}/{record.model_id}/raw/main/{path}"
+        response = self.client.get(url)
+        if response.status_code == 404:
+            return
+        response.raise_for_status()
+        if len(response.content) > settings.max_artifact_bytes:
+            return
+        encoded = base64.b64encode(response.content).decode("ascii")
+        digest = hashlib.sha256(response.content).hexdigest()
+        existing = db.scalar(select(ModelFile).where(ModelFile.model_id == record.id, ModelFile.path == path))
+        ensure_budget(db, len(encoded.encode("utf-8")))
+        metadata = {"encoding": "base64", "original_bytes": len(response.content),
+                    "hub_size": sibling.get("size")}
+        if existing is None:
+            db.add(ModelFile(model_id=record.id, path=path, file_type="tokenizer_binary_base64",
+                             size_bytes=len(response.content), sha256=digest, content_text=encoded,
+                             metadata_json=json_text(metadata), source_url=f"{HF_WEB}/{record.model_id}/blob/main/{path}"))
+        else:
+            existing.size_bytes = len(response.content)
+            existing.sha256 = digest
+            existing.content_text = encoded
+            existing.metadata_json = json_text(metadata)
+
+    def _range_read(self, url: str, start: int, end: int) -> bytes:
+        expected = end - start + 1
+        data = bytearray()
+        with self.client.stream("GET", url, headers={"Range": f"bytes={start}-{end}"}) as response:
+            if response.status_code not in (200, 206):
+                response.raise_for_status()
+                raise RuntimeError(f"Unexpected range response: {response.status_code}")
+            for chunk in response.iter_bytes():
+                remaining = expected - len(data)
+                if remaining <= 0:
+                    break
+                data.extend(chunk[:remaining])
+                if len(data) >= expected:
+                    break
+        if len(data) != expected:
+            raise RuntimeError(f"Incomplete range response: expected {expected}, got {len(data)}")
+        return bytes(data)
+
+    def _inspect_tensor_header(self, db: Session, record: ModelRecord, path: str) -> None:
+        # Safetensors starts with an 8-byte little-endian header length followed by JSON.
+        # Range reads avoid downloading the multi-GB weight payload.
+        url = f"{HF_WEB}/{record.model_id}/resolve/main/{path}"
+        try:
+            prefix = self._range_read(url, 0, 7)
+            header_length = struct.unpack("<Q", prefix)[0]
+            if header_length <= 1 or header_length > 16 * 1024 * 1024:
+                raise RuntimeError(f"Safetensors header length outside safety bound: {header_length}")
+            raw_header = self._range_read(url, 8, 7 + header_length)
+            header = json.loads(raw_header.decode("utf-8"))
+            model_file = db.scalar(select(ModelFile).where(
+                ModelFile.model_id == record.id, ModelFile.path == path))
+            if model_file is None:
+                return
+            tensor_count = 0
+            for tensor_name, spec in header.items():
+                if tensor_name == "__metadata__" or not isinstance(spec, dict):
+                    continue
+                shape = spec.get("shape", [])
+                parameters = math.prod(shape) if shape and all(isinstance(x, int) for x in shape) else None
+                existing = db.scalar(select(TensorRecord).where(
+                    TensorRecord.model_file_id == model_file.id, TensorRecord.tensor_name == tensor_name))
+                values = {"dtype": spec.get("dtype"), "shape_json": json.dumps(shape),
+                          "estimated_parameters": parameters,
+                          "byte_offsets_json": json.dumps(spec.get("data_offsets"))}
+                if existing is None:
+                    db.add(TensorRecord(model_file_id=model_file.id, tensor_name=tensor_name, **values))
+                else:
+                    for key, value in values.items():
+                        setattr(existing, key, value)
+                tensor_count += 1
+            metadata = json.loads(model_file.metadata_json or "{}")
+            metadata.update({"safetensors_header_inspected": True, "header_bytes": header_length,
+                             "tensor_count": tensor_count, "weights_downloaded": False})
+            model_file.metadata_json = json_text(metadata)
+        except Exception as exc:
+            run_note = f"Safetensors header unavailable for {record.model_id}/{path}: {type(exc).__name__}: {exc}"
+            # Store the failure as metadata rather than aborting the model catalogue.
+            model_file = db.scalar(select(ModelFile).where(
+                ModelFile.model_id == record.id, ModelFile.path == path))
+            if model_file is not None:
+                metadata = json.loads(model_file.metadata_json or "{}")
+                metadata["header_inspection_note"] = run_note
+                model_file.metadata_json = json_text(metadata)
+
+    def _upsert_text_file(self, db: Session, record: ModelRecord, path: str, content: str, sibling: dict[str, Any]) -> None:
+        digest = sha256_text(content)
+        existing = db.scalar(select(ModelFile).where(ModelFile.model_id == record.id, ModelFile.path == path))
+        if existing and existing.sha256 == digest:
+            return
+        ensure_budget(db, len(content.encode("utf-8")))
+        if existing is None:
+            db.add(ModelFile(model_id=record.id, path=path, file_type=self._kind(path),
+                             size_bytes=len(content.encode("utf-8")), sha256=digest,
+                             content_text=content, metadata_json=json_text({"hub_size": sibling.get("size")}),
+                             source_url=f"{HF_WEB}/{record.model_id}/blob/main/{path}"))
+        else:
+            existing.file_type = self._kind(path)
+            existing.size_bytes = len(content.encode("utf-8"))
+            existing.sha256 = digest
+            existing.content_text = content
+            existing.metadata_json = json_text({"hub_size": sibling.get("size")})
+
+    @staticmethod
+    def _kind(path: str) -> str:
+        if path == "README.md": return "model_card"
+        if path.endswith("config.json"): return "configuration"
+        if "tokenizer" in path or path in {"vocab.json", "merges.txt", "spiece.model"}: return "tokenizer"
+        if "processor" in path or "preprocessor" in path: return "processor_config"
+        if path.endswith(".jinja"): return "chat_template"
+        return "index_metadata"
