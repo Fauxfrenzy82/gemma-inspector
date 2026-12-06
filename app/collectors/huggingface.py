@@ -38,7 +38,7 @@ class HuggingFaceCollector:
             "google/gemma", "google/paligemma", "google/codegemma",
             "google/functiongemma", "google/embeddinggemma", "google/shieldgemma",
             "google/datagemma", "google/recurrentgemma", "google/translategemma",
-            "google/diffusiongemma", "google/cellgemma", "google/medgemma",
+            "google/diffusiongemma", "google/cellgemma", "google/medgemma", "google/t5gemma",
             "google-deepmind/gemma", "google-deepmind/paligemma",
         )
         found: dict[str, dict[str, Any]] = {}
