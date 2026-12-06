@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: gemma-inspector
+    runtime: docker
+    plan: free
+    region: virginia
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: STORAGE_BUDGET_BYTES
+        value: "943718400"
+      - key: DATABASE_URL
+        sync: false
+      - key: INGEST_TOKEN
+        generateValue: true
