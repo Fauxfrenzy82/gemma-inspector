@@ -12,6 +12,7 @@ from app.config import settings
 from app.models import ModelRecord, ModelFile, TensorRecord
 from app.collectors.common import classify_model, json_text, sha256_text
 from app.services.storage import ensure_budget
+from app.services.architecture import upsert_architecture_profile
 
 HF_API = "https://huggingface.co/api"
 HF_WEB = "https://huggingface.co"
@@ -118,6 +119,18 @@ class HuggingFaceCollector:
                         content = self.fetch_small_file(model_id, path)
                         if content is not None:
                             self._upsert_text_file(db, record, path, content, sibling)
+                            if path == "config.json" or path.endswith("/config.json"):
+                                try:
+                                    config = json.loads(content)
+                                    if isinstance(config, dict):
+                                        db.flush()
+                                        config_file = db.scalar(select(ModelFile).where(
+                                            ModelFile.model_id == record.id, ModelFile.path == path
+                                        ))
+                                        if config_file is not None:
+                                            upsert_architecture_profile(db, record, config_file, config)
+                                except (json.JSONDecodeError, TypeError) as exc:
+                                    run.errors.append(f"Architecture config {model_id}/{path}: {type(exc).__name__}: {exc}")
                     elif path.endswith(("spiece.model", "tokenizer.model")):
                         self._upsert_binary_tokenizer(db, record, path, sibling)
                 db.commit()
