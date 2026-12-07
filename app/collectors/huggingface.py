@@ -9,7 +9,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.config import settings
-from app.models import ModelRecord, ModelFile, TensorRecord
+from app.models import ModelRecord, ModelFile, TensorRecord, EvidenceFinding
 from app.collectors.common import classify_model, json_text, sha256_text
 from app.services.storage import ensure_budget
 from app.services.architecture import upsert_architecture_profile
@@ -136,6 +136,7 @@ class HuggingFaceCollector:
                                         ))
                                         if config_file is not None:
                                             upsert_architecture_profile(db, record, config_file, config)
+                                            self._record_config_evidence(db, record, config_file, config)
                                 except (json.JSONDecodeError, TypeError) as exc:
                                     run.errors.append(f"Architecture config {model_id}/{path}: {type(exc).__name__}: {exc}")
                     elif path.endswith(("spiece.model", "tokenizer.model")):
@@ -167,6 +168,24 @@ class HuggingFaceCollector:
         else:
             existing.size_bytes = size_bytes
             existing.metadata_json = json_text(metadata)
+
+    def _record_config_evidence(self, db: Session, record: ModelRecord, source_file: ModelFile, config: dict[str, Any]) -> None:
+        revision = record.revision or "main"
+        evidence_url = f"{HF_WEB}/{record.model_id}/blob/{revision}/config.json"
+        text_config = config.get("text_config") or config.get("language_config") or config
+        keys = ("model_type", "architectures", "hidden_size", "num_hidden_layers", "num_attention_heads",
+                "num_key_value_heads", "head_dim", "num_local_experts", "num_experts", "top_k_experts",
+                "num_experts_per_tok", "moe_intermediate_size", "layer_types", "max_position_embeddings")
+        excerpt = json_text({key: (text_config.get(key) if key in text_config else config.get(key))
+                             for key in keys if key in text_config or key in config})
+        claim_key = f"checkpoint-config:{record.model_id}:{revision}"
+        existing = db.scalar(select(EvidenceFinding).where(
+            EvidenceFinding.claim_key == claim_key, EvidenceFinding.evidence_url == evidence_url))
+        if existing is None:
+            db.add(EvidenceFinding(claim_key=claim_key,
+                claim=f"The immutable checkpoint configuration for {record.model_id} declares the architecture fields recorded in the evidence excerpt.",
+                evidence_class="verified", evidence_url=evidence_url, excerpt=excerpt,
+                rationale="Verified as the contents of the checkpoint configuration artifact; this does not independently establish runtime behavior."))
 
     def _resolve_file_size(self, model_id: str, path: str, revision: str | None) -> int:
         """Read Hub object size from headers without downloading weight payloads."""
@@ -270,6 +289,16 @@ class HuggingFaceCollector:
                              "header_bytes": header_length, "tensor_count": tensor_count,
                              "weights_downloaded": False})
             model_file.metadata_json = json_text(metadata)
+            evidence_url = f"{HF_WEB}/{record.model_id}/blob/{revision}/{path}"
+            claim_key = f"safetensors-header:{record.model_id}:{revision}:{path}"
+            existing_finding = db.scalar(select(EvidenceFinding).where(
+                EvidenceFinding.claim_key == claim_key, EvidenceFinding.evidence_url == evidence_url))
+            if existing_finding is None:
+                db.add(EvidenceFinding(claim_key=claim_key,
+                    claim=f"The Safetensors header for {record.model_id}/{path} enumerates {tensor_count} tensor entries.",
+                    evidence_class="verified", evidence_url=evidence_url,
+                    excerpt=json_text({"header_bytes": header_length, "tensor_count": tensor_count}),
+                    rationale="Verified from the checkpoint's Safetensors header only; tensor payload values were not downloaded or decoded."))
             return None
         except Exception as exc:
             run_note = f"Safetensors header unavailable for {record.model_id}/{path}: {type(exc).__name__}: {exc}"
