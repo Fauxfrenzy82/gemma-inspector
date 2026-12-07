@@ -28,7 +28,7 @@ def as_utc(value: datetime) -> datetime:
 
 def rate_limit_retry_due(errors_json: str | None, now: datetime) -> bool | None:
     """Return whether a recorded GitHub quota reset has passed; None means no reset marker."""
-    match = re.search(r"reset_epoch=(\\d+)", errors_json or "")
+    match = re.search(r"reset_epoch=(\d+)", errors_json or "")
     if not match:
         return None
     retry_at = datetime.fromtimestamp(int(match.group(1)) + 60, timezone.utc)
