@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.models import Source, ResearchDocument
-from app.collectors.common import sha256_text
+from app.collectors.common import sha256_text, json_text
 from app.services.storage import ensure_budget
 
 REPOS = ["google-deepmind/gemma", "google-gemma/cookbook", "google-gemma/docs",
@@ -55,6 +55,30 @@ class GitHubCollector:
                 completed.extend(self._complete_tree(repo, item["sha"], item_path))
         return completed
 
+    def _record_zero_byte_blob(self, db: Session, repo: str, branch: str, path: str) -> bool:
+        """Record a GitHub tree-confirmed empty blob as intentional, not failed extraction."""
+        canonical = f"https://github.com/{repo}/blob/{branch}/{path}"
+        source = db.scalar(select(Source).where(Source.canonical_url == canonical))
+        if source is None:
+            source = Source(canonical_url=canonical, source_type="source_code", publisher=repo)
+            db.add(source)
+            db.flush()
+        source.http_status = 200
+        source.content_bytes = 0
+        source.content_sha256 = sha256_text("")
+        document = db.scalar(select(ResearchDocument).where(ResearchDocument.source_id == source.id))
+        metadata = {"empty_file_expected": True, "reason": "GitHub Git tree reports a zero-byte blob"}
+        if document is None:
+            db.add(ResearchDocument(source_id=source.id, title=f"{repo}/{path}",
+                document_kind="source_code", full_text="", text_sha256=sha256_text(""),
+                text_bytes=0, metadata_json=json_text(metadata)))
+            return True
+        previous = json_text(metadata)
+        if "empty_file_expected" in (document.metadata_json or ""):
+            return False
+        document.metadata_json = previous
+        return True
+
     def ingest(self, db: Session, run) -> None:
         for repo in REPOS:
             try:
@@ -75,7 +99,8 @@ class GitHubCollector:
                 incomplete = set(db.scalars(select(Source.canonical_url).join(
                     ResearchDocument, ResearchDocument.source_id == Source.id
                 ).where(Source.publisher == repo,
-                    (ResearchDocument.full_text == "") | (ResearchDocument.text_bytes == 0))).all())
+                    ((ResearchDocument.full_text == "") | (ResearchDocument.text_bytes == 0)),
+                    ResearchDocument.metadata_json.notilike("%empty_file_expected%true%"))).all())
                 paths.sort(key=lambda x: (
                     f"https://github.com/{repo}/blob/{branch}/{x.get('path','')}" in known
                     and f"https://github.com/{repo}/blob/{branch}/{x.get('path','')}" not in incomplete,
@@ -84,6 +109,10 @@ class GitHubCollector:
                     run.errors.append(f"GitHub {repo}: {len(paths) - settings.max_github_files_per_repo} paths deferred; uncatalogued paths prioritized next run.")
                 for item in paths[:settings.max_github_files_per_repo]:
                     path = item["path"]
+                    if item.get("size") == 0:
+                        if self._record_zero_byte_blob(db, repo, branch, path):
+                            run.documents_seen += 1
+                        continue
                     raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{path}"
                     r = self.client.get(raw_url)
                     if r.status_code != 200 or len(r.content) > settings.max_artifact_bytes:

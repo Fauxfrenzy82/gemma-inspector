@@ -29,3 +29,6 @@ Checkpoint configuration and Safetensors-header findings are recorded as verifie
 
 ## Known external limits
 Some Google Hugging Face repositories require accepted access terms or authentication. Their inaccessible optional artifacts are marked with HTTP status and availability metadata. This is an access restriction, not a collector crash. The pipeline must continue to collect every other publicly available artifact.
+
+One-off recovery refreshes can be requested with INGEST_FORCE_ONCE=true and INGEST_FORCE_AFTER=<UTC ISO timestamp>; the timestamp scopes the force marker so a completed forced run is not repeated on every restart.
+GitHub tree-confirmed zero-byte files are catalogued as intentional empty artifacts, not extraction failures.

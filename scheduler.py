@@ -52,9 +52,15 @@ def due_to_run() -> tuple[bool, str]:
 
         force_once = os.getenv("INGEST_FORCE_ONCE", "false").lower() in {"1", "true", "yes"}
         if force_once:
-            already_forced = db.scalar(
-                select(IngestionRun.id).where(IngestionRun.trigger == "forced-refresh").limit(1)
-            )
+            force_after_raw = os.getenv("INGEST_FORCE_AFTER")
+            forced_query = select(IngestionRun.id).where(IngestionRun.trigger == "forced-refresh")
+            if force_after_raw:
+                try:
+                    force_after = datetime.fromisoformat(force_after_raw.replace("Z", "+00:00"))
+                    forced_query = forced_query.where(IngestionRun.started_at >= as_utc(force_after))
+                except ValueError:
+                    force_after_raw = None
+            already_forced = db.scalar(forced_query.limit(1))
             if already_forced is None:
                 return True, "forced-refresh"
 
