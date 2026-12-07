@@ -74,7 +74,9 @@ class HuggingFaceCollector:
     def fetch_small_file(self, model_id: str, path: str) -> str | None:
         url = f"{HF_WEB}/{model_id}/raw/main/{path}"
         response = self.client.get(url)
-        if response.status_code == 404:
+        if response.status_code in (401, 403, 404):
+            # Some Hub model cards/artifacts are gated or unavailable to anonymous requests.
+            # Skip inaccessible optional text artifacts without failing the entire model record.
             return None
         response.raise_for_status()
         if len(response.content) > settings.max_artifact_bytes:
