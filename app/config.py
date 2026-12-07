@@ -10,9 +10,9 @@ class Settings(BaseSettings):
     storage_budget_bytes: int = 943_718_400  # 900 MiB; leave room under a 1 GiB branch cap.
     max_artifact_bytes: int = 40 * 1024 * 1024
     max_document_bytes: int = 50 * 1024 * 1024
-    max_models_per_run: int = 100
-    max_papers_per_run: int = 20
-    max_github_files_per_repo: int = 250
+    max_models_per_run: int = 500
+    max_papers_per_run: int = 50
+    max_github_files_per_repo: int = 500
     http_timeout_seconds: int = 35
     user_agent: str = "GemmaInspectorResearch/0.1"
 

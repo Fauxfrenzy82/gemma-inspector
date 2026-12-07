@@ -119,7 +119,9 @@ class HuggingFaceCollector:
                         # SessionLocal disables autoflush; persist the ModelFile before querying it
                         # from the header inspector.
                         db.flush()
-                        self._inspect_tensor_header(db, record, path)
+                        header_error = self._inspect_tensor_header(db, record, path)
+                        if header_error:
+                            run.errors.append(header_error)
                     elif path in TEXT_ARTIFACT_NAMES or path.endswith(".safetensors.index.json"):
                         content = self.fetch_small_file(model_id, path)
                         if content is not None:
@@ -148,14 +150,16 @@ class HuggingFaceCollector:
         existing = db.scalar(select(ModelFile).where(ModelFile.model_id == record.id, ModelFile.path == path))
         lfs = sibling.get("lfs") or {}
         size_bytes = int(sibling.get("size") or lfs.get("size") or 0)
-        metadata = {
-            "weights_downloaded": False,
-            "inspection": "Safetensors header/index metadata only",
-            "lfs": lfs,
-            "hub_size_bytes": size_bytes,
-            "lfs_oid": lfs.get("oid"),
-            "pointer_size": lfs.get("pointerSize"),
-        }
+        size_source = "hub_api" if size_bytes else None
+        if not size_bytes:
+            size_bytes = self._resolve_file_size(record.model_id, path, record.revision)
+            size_source = "http_head" if size_bytes else None
+        previous = json.loads(existing.metadata_json or "{}") if existing else {}
+        metadata = {**previous, "weights_downloaded": False,
+            "inspection": "Safetensors header/index metadata only", "lfs": lfs,
+            "hub_size_bytes": size_bytes, "size_source": size_source,
+            "lfs_oid": lfs.get("oid"), "pointer_size": lfs.get("pointerSize"),
+            "revision": record.revision or "main"}
         if existing is None:
             db.add(ModelFile(model_id=record.id, path=path, file_type="safetensors_weights_reference",
                              size_bytes=size_bytes, metadata_json=json_text(metadata),
@@ -164,7 +168,21 @@ class HuggingFaceCollector:
             existing.size_bytes = size_bytes
             existing.metadata_json = json_text(metadata)
 
-
+    def _resolve_file_size(self, model_id: str, path: str, revision: str | None) -> int:
+        """Read Hub object size from headers without downloading weight payloads."""
+        url = f"{HF_WEB}/{model_id}/resolve/{revision or 'main'}/{path}"
+        try:
+            response = self.client.head(url)
+            if response.status_code in (401, 403, 404):
+                return 0
+            response.raise_for_status()
+            for key in ("x-linked-size", "content-length"):
+                value = response.headers.get(key)
+                if value and value.isdigit():
+                    return int(value)
+        except Exception:
+            return 0
+        return 0
 
     def _upsert_binary_tokenizer(self, db: Session, record: ModelRecord, path: str, sibling: dict[str, Any]) -> None:
         url = f"{HF_WEB}/{record.model_id}/raw/main/{path}"
@@ -208,10 +226,16 @@ class HuggingFaceCollector:
             raise RuntimeError(f"Incomplete range response: expected {expected}, got {len(data)}")
         return bytes(data)
 
-    def _inspect_tensor_header(self, db: Session, record: ModelRecord, path: str) -> None:
-        # Safetensors starts with an 8-byte little-endian header length followed by JSON.
-        # Range reads avoid downloading the multi-GB weight payload.
-        url = f"{HF_WEB}/{record.model_id}/resolve/main/{path}"
+    def _inspect_tensor_header(self, db: Session, record: ModelRecord, path: str) -> str | None:
+        # Pin range inspection to the immutable Hub revision; never download tensor payloads.
+        model_file = db.scalar(select(ModelFile).where(ModelFile.model_id == record.id, ModelFile.path == path))
+        if model_file is None:
+            return f"Safetensors metadata missing for {record.model_id}/{path}"
+        metadata = json.loads(model_file.metadata_json or "{}")
+        revision = record.revision or "main"
+        if metadata.get("safetensors_header_inspected") and metadata.get("inspected_revision") == revision:
+            return None
+        url = f"{HF_WEB}/{record.model_id}/resolve/{revision}/{path}"
         try:
             prefix = self._range_read(url, 0, 7)
             header_length = struct.unpack("<Q", prefix)[0]
@@ -241,9 +265,13 @@ class HuggingFaceCollector:
                         setattr(existing, key, value)
                 tensor_count += 1
             metadata = json.loads(model_file.metadata_json or "{}")
-            metadata.update({"safetensors_header_inspected": True, "header_bytes": header_length,
-                             "tensor_count": tensor_count, "weights_downloaded": False})
+            metadata = json.loads(model_file.metadata_json or "{}")
+            metadata.pop("header_inspection_note", None)
+            metadata.update({"safetensors_header_inspected": True, "inspected_revision": revision,
+                             "header_bytes": header_length, "tensor_count": tensor_count,
+                             "weights_downloaded": False})
             model_file.metadata_json = json_text(metadata)
+            return None
         except Exception as exc:
             run_note = f"Safetensors header unavailable for {record.model_id}/{path}: {type(exc).__name__}: {exc}"
             # Store the failure as metadata rather than aborting the model catalogue.
@@ -252,7 +280,9 @@ class HuggingFaceCollector:
             if model_file is not None:
                 metadata = json.loads(model_file.metadata_json or "{}")
                 metadata["header_inspection_note"] = run_note
+                metadata["safetensors_header_inspected"] = False
                 model_file.metadata_json = json_text(metadata)
+            return run_note
 
     def _upsert_text_file(self, db: Session, record: ModelRecord, path: str, content: str, sibling: dict[str, Any]) -> None:
         digest = sha256_text(content)

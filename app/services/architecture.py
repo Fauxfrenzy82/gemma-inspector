@@ -54,10 +54,10 @@ def upsert_architecture_profile(
     existing.config_json = json.dumps(config, ensure_ascii=False, sort_keys=True)
     existing.hidden_size = _integer(text.get("hidden_size"), text.get("d_model"), config.get("hidden_size"))
     existing.num_hidden_layers = _integer(text.get("num_hidden_layers"), text.get("num_layers"), text.get("n_layers"))
-    existing.intermediate_size = _integer(text.get("intermediate_size"), text.get("ffn_dim"))
+    existing.intermediate_size = _integer(text.get("intermediate_size"), text.get("moe_intermediate_size"), text.get("ffn_dim"), config.get("intermediate_size"), config.get("moe_intermediate_size"))
     existing.num_attention_heads = _integer(text.get("num_attention_heads"), text.get("num_heads"), text.get("n_heads"))
     existing.num_key_value_heads = _integer(text.get("num_key_value_heads"), text.get("num_kv_heads"))
-    existing.head_dim = _integer(text.get("head_dim"), text.get("attention_head_dim"))
+    existing.head_dim = _integer(text.get("head_dim"), text.get("attention_head_dim"), text.get("global_head_dim"), config.get("head_dim"))
     existing.vocab_size = _integer(text.get("vocab_size"), config.get("vocab_size"))
     existing.max_position_embeddings = _integer(
         text.get("max_position_embeddings"), text.get("max_sequence_length"),
@@ -69,11 +69,14 @@ def upsert_architecture_profile(
     existing.norm_epsilon = _float(text.get("rms_norm_eps"), text.get("layer_norm_eps"), text.get("norm_eps"))
     existing.num_experts = _integer(
         text.get("num_local_experts"), text.get("num_experts"),
-        text.get("n_routed_experts"), config.get("num_local_experts")
+        text.get("n_routed_experts"), config.get("num_local_experts"),
+        config.get("num_experts"), text.get("router_num_experts")
     )
     existing.experts_per_token = _integer(
         text.get("num_experts_per_tok"), text.get("experts_per_token"),
-        text.get("num_experts_per_token"), text.get("top_k")
+        text.get("num_experts_per_token"), text.get("top_k_experts"),
+        text.get("top_k"), text.get("router_top_k"), config.get("num_experts_per_tok"),
+        config.get("top_k_experts"), config.get("experts_per_token")
     )
     tie = _first(text.get("tie_word_embeddings"), config.get("tie_word_embeddings"))
     existing.tie_word_embeddings = tie if isinstance(tie, bool) else None
