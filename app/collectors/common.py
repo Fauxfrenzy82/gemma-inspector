@@ -35,6 +35,7 @@ def classify_model(model_id: str, tags: list[str] | None = None) -> tuple[str, s
         ("translategemma", "TranslateGemma"),
         ("diffusiongemma", "DiffusionGemma"),
         ("cellgemma", "CellGemma"),
+        ("t5gemma", "T5Gemma"),
     )
     family = next((label for key, label in specialist_families if key in low), "Gemma")
     if family == "Gemma":
