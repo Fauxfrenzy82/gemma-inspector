@@ -12,6 +12,7 @@
 - GitHub source-code ceiling: 500 relevant files per repository per run. Uncatalogued and previously empty documents are prioritized, so deferred paths advance over subsequent runs.
 - Truncated GitHub recursive trees are walked by directory to avoid silently losing paths.
 - arXiv collection pages through up to 1,000 candidates per run, stopping after 50 newly recovered papers.
+- GitHub API access supports GITHUB_TOKEN or GH_TOKEN; on rate limiting, remaining repositories are deferred instead of repeatedly requesting a depleted quota.
 - Architecture normalization recognizes Gemma MoE top-k fields, MoE intermediate dimensions and global head dimensions.
 - Empty source-code documents are replaced in place when their source can be fetched successfully.
 - Ingestion bytes_added measures the observed PostgreSQL database-size increase during the run.

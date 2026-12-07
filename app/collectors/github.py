@@ -1,4 +1,5 @@
 from __future__ import annotations
+import os
 import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -32,9 +33,12 @@ def relevant_path(repo: str, path: str) -> bool:
 
 class GitHubCollector:
     def __init__(self) -> None:
+        headers = {"User-Agent": settings.user_agent, "Accept": "application/vnd.github+json"}
+        token = os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         self.client = httpx.Client(timeout=settings.http_timeout_seconds, follow_redirects=True,
-                                   headers={"User-Agent": settings.user_agent,
-                                            "Accept": "application/vnd.github+json"})
+                                   headers=headers)
 
     def _complete_tree(self, repo: str, tree_sha: str, prefix: str = "") -> list[dict]:
         """Walk a Git tree without losing directory prefixes when GitHub truncates recursion."""
@@ -151,4 +155,14 @@ class GitHubCollector:
                 db.commit()
             except Exception as exc:
                 db.rollback()
+                response = getattr(exc, "response", None)
+                if (response is not None and response.status_code == 403
+                    and "rate limit" in (response.text or "").lower()):
+                    reset = response.headers.get("x-ratelimit-reset", "unknown")
+                    remaining = response.headers.get("x-ratelimit-remaining", "unknown")
+                    run.errors.append(
+                        f"GitHub API rate limit reached at {repo}; remaining={remaining}; "
+                        f"reset_epoch={reset}. Remaining repositories deferred to the next run."
+                    )
+                    break
                 run.errors.append(f"GitHub {repo}: {type(exc).__name__}: {exc}")
