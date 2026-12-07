@@ -154,9 +154,10 @@ class HuggingFaceCollector:
     def _upsert_weight_metadata(self, db: Session, record: ModelRecord, path: str, sibling: dict[str, Any]) -> None:
         existing = db.scalar(select(ModelFile).where(ModelFile.model_id == record.id, ModelFile.path == path))
         lfs = sibling.get("lfs") or {}
-        size_bytes = int(sibling.get("size") or lfs.get("size") or 0)
-        size_source = "hub_api" if size_bytes else None
         previous = json.loads(existing.metadata_json or "{}") if existing else {}
+        api_size = int(sibling.get("size") or lfs.get("size") or 0)
+        size_bytes = api_size or (existing.size_bytes if existing else 0)
+        size_source = "hub_api" if api_size else previous.get("size_source")
         metadata = {**previous, "weights_downloaded": False,
             "inspection": "Safetensors header/index metadata only", "lfs": lfs,
             "hub_size_bytes": size_bytes, "size_source": size_source,
@@ -218,7 +219,7 @@ class HuggingFaceCollector:
         if existing is None:
             db.add(ModelFile(model_id=record.id, path=path, file_type="tokenizer_binary_base64",
                              size_bytes=len(response.content), sha256=digest, content_text=encoded,
-                             metadata_json=json_text(metadata), source_url=f"{HF_WEB}/{record.model_id}/blob/main/{path}"))
+                             metadata_json=json_text(metadata), source_url=f"{HF_WEB}/{record.model_id}/blob/{record.revision or 'main'}/{path}"))
         else:
             existing.size_bytes = len(response.content)
             existing.sha256 = digest
