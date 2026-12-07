@@ -206,7 +206,20 @@ class HuggingFaceCollector:
     def _upsert_binary_tokenizer(self, db: Session, record: ModelRecord, path: str, sibling: dict[str, Any]) -> None:
         url = f"{HF_WEB}/{record.model_id}/raw/{record.revision or 'main'}/{path}"
         response = self.client.get(url)
-        if response.status_code == 404:
+        if response.status_code in (401, 403, 404):
+            # Optional tokenizer artifacts may be gated while config and weights
+            # remain public. Record the access boundary; never roll back the model.
+            existing = db.scalar(select(ModelFile).where(ModelFile.model_id == record.id, ModelFile.path == path))
+            status = response.status_code
+            metadata = {"downloaded": False, "availability": "gated_or_unauthorized" if status in (401, 403) else "not_found",
+                        "http_status": status, "hub_size": sibling.get("size"),
+                        "revision": record.revision or "main"}
+            if existing is None:
+                db.add(ModelFile(model_id=record.id, path=path, file_type="tokenizer_binary_reference",
+                    size_bytes=int(sibling.get("size") or 0), metadata_json=json_text(metadata),
+                    source_url=f"{HF_WEB}/{record.model_id}/blob/{record.revision or 'main'}/{path}"))
+            else:
+                existing.metadata_json = json_text({**json.loads(existing.metadata_json or "{}"), **metadata})
             return
         response.raise_for_status()
         if len(response.content) > settings.max_artifact_bytes:
