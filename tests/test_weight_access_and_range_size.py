@@ -51,6 +51,7 @@ def test_previous_401_header_failure_is_classified_and_not_retried_anonymously()
         db.flush()
         item = ModelFile(model_id=model.id, path="model.safetensors",
             file_type="safetensors_weights_reference", size_bytes=0,
+            source_url="https://huggingface.co/google/paligemma2-gated-test/blob/abc123/model.safetensors",
             metadata_json=json.dumps({"header_inspection_note":
                 "Safetensors header unavailable: HTTPStatusError: Client error '401 Unauthorized'"}))
         db.add(item)
