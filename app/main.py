@@ -93,7 +93,8 @@ def stats(db: Session = Depends(get_db)):
 @app.get("/api/quality")
 def quality(db: Session = Depends(get_db)):
     weight_filter = ModelFile.file_type == "safetensors_weights_reference"
-    empty_document = (ResearchDocument.full_text == "") | (ResearchDocument.text_bytes == 0)
+    empty_document = (((ResearchDocument.full_text == "") | (ResearchDocument.text_bytes == 0))
+                      & ResearchDocument.metadata_json.notilike("%empty_file_expected%true%"))
     latest = db.scalar(select(IngestionRun).order_by(IngestionRun.started_at.desc()).limit(1))
     return {
         "models": db.scalar(select(func.count()).select_from(ModelRecord)) or 0,
