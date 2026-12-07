@@ -90,6 +90,33 @@ def stats(db: Session = Depends(get_db)):
     }
 
 
+@app.get("/api/quality")
+def quality(db: Session = Depends(get_db)):
+    weight_filter = ModelFile.file_type == "safetensors_weights_reference"
+    empty_document = (ResearchDocument.full_text == "") | (ResearchDocument.text_bytes == 0)
+    latest = db.scalar(select(IngestionRun).order_by(IngestionRun.started_at.desc()).limit(1))
+    return {
+        "models": db.scalar(select(func.count()).select_from(ModelRecord)) or 0,
+        "model_files": db.scalar(select(func.count()).select_from(ModelFile)) or 0,
+        "safetensors_references": db.scalar(select(func.count()).select_from(ModelFile).where(weight_filter)) or 0,
+        "safetensors_missing_size": db.scalar(select(func.count()).select_from(ModelFile).where(weight_filter, ModelFile.size_bytes == 0)) or 0,
+        "safetensors_headers_pending": db.scalar(select(func.count()).select_from(ModelFile).where(weight_filter, ModelFile.metadata_json.notilike("%safetensors_header_inspected%true%"))) or 0,
+        "tensors": db.scalar(select(func.count()).select_from(TensorRecord)) or 0,
+        "architecture_profiles": db.scalar(select(func.count()).select_from(ArchitectureProfile)) or 0,
+        "moe_profiles_missing_top_k": db.scalar(select(func.count()).select_from(ArchitectureProfile).where(ArchitectureProfile.num_experts.is_not(None), ArchitectureProfile.experts_per_token.is_(None))) or 0,
+        "sources": db.scalar(select(func.count()).select_from(Source)) or 0,
+        "documents": db.scalar(select(func.count()).select_from(ResearchDocument)) or 0,
+        "empty_documents": db.scalar(select(func.count()).select_from(ResearchDocument).where(empty_document)) or 0,
+        "findings": db.scalar(select(func.count()).select_from(EvidenceFinding)) or 0,
+        "experiments": db.scalar(select(func.count()).select_from(Experiment)) or 0,
+        "benchmarks": db.scalar(select(func.count()).select_from(BenchmarkResult)) or 0,
+        "latest_run": {"id": latest.id, "status": latest.status, "started_at": latest.started_at,
+                       "finished_at": latest.finished_at, "bytes_added": latest.bytes_added} if latest else None,
+        "database_bytes": database_bytes(db),
+        "storage_budget_bytes": settings.storage_budget_bytes,
+    }
+
+
 @app.get("/api/models")
 def models(limit: int = 100, db: Session = Depends(get_db)):
     rows = db.scalars(select(ModelRecord).order_by(ModelRecord.generation.desc(), ModelRecord.model_id).limit(min(limit, 500))).all()

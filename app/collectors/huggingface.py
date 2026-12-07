@@ -9,7 +9,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.config import settings
-from app.models import ModelRecord, ModelFile, TensorRecord
+from app.models import ModelRecord, ModelFile, TensorRecord, EvidenceFinding
 from app.collectors.common import classify_model, json_text, sha256_text
 from app.services.storage import ensure_budget
 from app.services.architecture import upsert_architecture_profile
@@ -71,8 +71,8 @@ class HuggingFaceCollector:
         response.raise_for_status()
         return response.json().get("siblings", [])
 
-    def fetch_small_file(self, model_id: str, path: str) -> str | None:
-        url = f"{HF_WEB}/{model_id}/raw/main/{path}"
+    def fetch_small_file(self, model_id: str, path: str, revision: str | None = None) -> str | None:
+        url = f"{HF_WEB}/{model_id}/raw/{revision or 'main'}/{path}"
         response = self.client.get(url)
         if response.status_code in (401, 403, 404):
             # Some Hub model cards/artifacts are gated or unavailable to anonymous requests.
@@ -119,9 +119,11 @@ class HuggingFaceCollector:
                         # SessionLocal disables autoflush; persist the ModelFile before querying it
                         # from the header inspector.
                         db.flush()
-                        self._inspect_tensor_header(db, record, path)
+                        header_error = self._inspect_tensor_header(db, record, path)
+                        if header_error:
+                            run.errors.append(header_error)
                     elif path in TEXT_ARTIFACT_NAMES or path.endswith(".safetensors.index.json"):
-                        content = self.fetch_small_file(model_id, path)
+                        content = self.fetch_small_file(model_id, path, record.revision)
                         if content is not None:
                             self._upsert_text_file(db, record, path, content, sibling)
                             if path == "config.json" or path.endswith("/config.json"):
@@ -134,6 +136,7 @@ class HuggingFaceCollector:
                                         ))
                                         if config_file is not None:
                                             upsert_architecture_profile(db, record, config_file, config)
+                                            self._record_config_evidence(db, record, config_file, config)
                                 except (json.JSONDecodeError, TypeError) as exc:
                                     run.errors.append(f"Architecture config {model_id}/{path}: {type(exc).__name__}: {exc}")
                     elif path.endswith(("spiece.model", "tokenizer.model")):
@@ -148,14 +151,16 @@ class HuggingFaceCollector:
         existing = db.scalar(select(ModelFile).where(ModelFile.model_id == record.id, ModelFile.path == path))
         lfs = sibling.get("lfs") or {}
         size_bytes = int(sibling.get("size") or lfs.get("size") or 0)
-        metadata = {
-            "weights_downloaded": False,
-            "inspection": "Safetensors header/index metadata only",
-            "lfs": lfs,
-            "hub_size_bytes": size_bytes,
-            "lfs_oid": lfs.get("oid"),
-            "pointer_size": lfs.get("pointerSize"),
-        }
+        size_source = "hub_api" if size_bytes else None
+        if not size_bytes:
+            size_bytes = self._resolve_file_size(record.model_id, path, record.revision)
+            size_source = "http_head" if size_bytes else None
+        previous = json.loads(existing.metadata_json or "{}") if existing else {}
+        metadata = {**previous, "weights_downloaded": False,
+            "inspection": "Safetensors header/index metadata only", "lfs": lfs,
+            "hub_size_bytes": size_bytes, "size_source": size_source,
+            "lfs_oid": lfs.get("oid"), "pointer_size": lfs.get("pointerSize"),
+            "revision": record.revision or "main"}
         if existing is None:
             db.add(ModelFile(model_id=record.id, path=path, file_type="safetensors_weights_reference",
                              size_bytes=size_bytes, metadata_json=json_text(metadata),
@@ -164,12 +169,57 @@ class HuggingFaceCollector:
             existing.size_bytes = size_bytes
             existing.metadata_json = json_text(metadata)
 
+    def _record_config_evidence(self, db: Session, record: ModelRecord, source_file: ModelFile, config: dict[str, Any]) -> None:
+        revision = record.revision or "main"
+        evidence_url = f"{HF_WEB}/{record.model_id}/blob/{revision}/config.json"
+        text_config = config.get("text_config") or config.get("language_config") or config
+        keys = ("model_type", "architectures", "hidden_size", "num_hidden_layers", "num_attention_heads",
+                "num_key_value_heads", "head_dim", "num_local_experts", "num_experts", "top_k_experts",
+                "num_experts_per_tok", "moe_intermediate_size", "layer_types", "max_position_embeddings")
+        excerpt = json_text({key: (text_config.get(key) if key in text_config else config.get(key))
+                             for key in keys if key in text_config or key in config})
+        claim_key = f"checkpoint-config:{record.model_id}:{revision}"
+        existing = db.scalar(select(EvidenceFinding).where(
+            EvidenceFinding.claim_key == claim_key, EvidenceFinding.evidence_url == evidence_url))
+        if existing is None:
+            db.add(EvidenceFinding(claim_key=claim_key,
+                claim=f"The immutable checkpoint configuration for {record.model_id} declares the architecture fields recorded in the evidence excerpt.",
+                evidence_class="verified", evidence_url=evidence_url, excerpt=excerpt,
+                rationale="Verified as the contents of the checkpoint configuration artifact; this does not independently establish runtime behavior."))
 
+    def _resolve_file_size(self, model_id: str, path: str, revision: str | None) -> int:
+        """Read Hub object size from headers without downloading weight payloads."""
+        url = f"{HF_WEB}/{model_id}/resolve/{revision or 'main'}/{path}"
+        try:
+            response = self.client.head(url)
+            if response.status_code in (401, 403, 404):
+                return 0
+            response.raise_for_status()
+            for key in ("x-linked-size", "content-length"):
+                value = response.headers.get(key)
+                if value and value.isdigit():
+                    return int(value)
+        except Exception:
+            return 0
+        return 0
 
     def _upsert_binary_tokenizer(self, db: Session, record: ModelRecord, path: str, sibling: dict[str, Any]) -> None:
-        url = f"{HF_WEB}/{record.model_id}/raw/main/{path}"
+        url = f"{HF_WEB}/{record.model_id}/raw/{record.revision or 'main'}/{path}"
         response = self.client.get(url)
-        if response.status_code == 404:
+        if response.status_code in (401, 403, 404):
+            # Optional tokenizer artifacts may be gated while config and weights
+            # remain public. Record the access boundary; never roll back the model.
+            existing = db.scalar(select(ModelFile).where(ModelFile.model_id == record.id, ModelFile.path == path))
+            status = response.status_code
+            metadata = {"downloaded": False, "availability": "gated_or_unauthorized" if status in (401, 403) else "not_found",
+                        "http_status": status, "hub_size": sibling.get("size"),
+                        "revision": record.revision or "main"}
+            if existing is None:
+                db.add(ModelFile(model_id=record.id, path=path, file_type="tokenizer_binary_reference",
+                    size_bytes=int(sibling.get("size") or 0), metadata_json=json_text(metadata),
+                    source_url=f"{HF_WEB}/{record.model_id}/blob/{record.revision or 'main'}/{path}"))
+            else:
+                existing.metadata_json = json_text({**json.loads(existing.metadata_json or "{}"), **metadata})
             return
         response.raise_for_status()
         if len(response.content) > settings.max_artifact_bytes:
@@ -208,10 +258,16 @@ class HuggingFaceCollector:
             raise RuntimeError(f"Incomplete range response: expected {expected}, got {len(data)}")
         return bytes(data)
 
-    def _inspect_tensor_header(self, db: Session, record: ModelRecord, path: str) -> None:
-        # Safetensors starts with an 8-byte little-endian header length followed by JSON.
-        # Range reads avoid downloading the multi-GB weight payload.
-        url = f"{HF_WEB}/{record.model_id}/resolve/main/{path}"
+    def _inspect_tensor_header(self, db: Session, record: ModelRecord, path: str) -> str | None:
+        # Pin range inspection to the immutable Hub revision; never download tensor payloads.
+        model_file = db.scalar(select(ModelFile).where(ModelFile.model_id == record.id, ModelFile.path == path))
+        if model_file is None:
+            return f"Safetensors metadata missing for {record.model_id}/{path}"
+        metadata = json.loads(model_file.metadata_json or "{}")
+        revision = record.revision or "main"
+        if metadata.get("safetensors_header_inspected") and metadata.get("inspected_revision") == revision:
+            return None
+        url = f"{HF_WEB}/{record.model_id}/resolve/{revision}/{path}"
         try:
             prefix = self._range_read(url, 0, 7)
             header_length = struct.unpack("<Q", prefix)[0]
@@ -241,9 +297,22 @@ class HuggingFaceCollector:
                         setattr(existing, key, value)
                 tensor_count += 1
             metadata = json.loads(model_file.metadata_json or "{}")
-            metadata.update({"safetensors_header_inspected": True, "header_bytes": header_length,
-                             "tensor_count": tensor_count, "weights_downloaded": False})
+            metadata.pop("header_inspection_note", None)
+            metadata.update({"safetensors_header_inspected": True, "inspected_revision": revision,
+                             "header_bytes": header_length, "tensor_count": tensor_count,
+                             "weights_downloaded": False})
             model_file.metadata_json = json_text(metadata)
+            evidence_url = f"{HF_WEB}/{record.model_id}/blob/{revision}/{path}"
+            claim_key = f"safetensors-header:{record.model_id}:{revision}:{path}"
+            existing_finding = db.scalar(select(EvidenceFinding).where(
+                EvidenceFinding.claim_key == claim_key, EvidenceFinding.evidence_url == evidence_url))
+            if existing_finding is None:
+                db.add(EvidenceFinding(claim_key=claim_key,
+                    claim=f"The Safetensors header for {record.model_id}/{path} enumerates {tensor_count} tensor entries.",
+                    evidence_class="verified", evidence_url=evidence_url,
+                    excerpt=json_text({"header_bytes": header_length, "tensor_count": tensor_count}),
+                    rationale="Verified from the checkpoint's Safetensors header only; tensor payload values were not downloaded or decoded."))
+            return None
         except Exception as exc:
             run_note = f"Safetensors header unavailable for {record.model_id}/{path}: {type(exc).__name__}: {exc}"
             # Store the failure as metadata rather than aborting the model catalogue.
@@ -252,7 +321,9 @@ class HuggingFaceCollector:
             if model_file is not None:
                 metadata = json.loads(model_file.metadata_json or "{}")
                 metadata["header_inspection_note"] = run_note
+                metadata["safetensors_header_inspected"] = False
                 model_file.metadata_json = json_text(metadata)
+            return run_note
 
     def _upsert_text_file(self, db: Session, record: ModelRecord, path: str, content: str, sibling: dict[str, Any]) -> None:
         digest = sha256_text(content)

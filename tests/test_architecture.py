@@ -62,6 +62,23 @@ def test_extracts_dense_transformer_architecture():
         assert '"image_size": 896' in profile.vision_config_json
 
 
+def test_extracts_gemma4_top_k_experts_and_nested_moe_fields():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        model = ModelRecord(model_id="google/gemma4-topk-test", source_url="https://huggingface.co/google/gemma4-topk-test")
+        db.add(model)
+        db.flush()
+        config_file = ModelFile(model_id=model.id, path="config.json", file_type="configuration", source_url="https://huggingface.co/google/gemma4-topk-test/blob/main/config.json")
+        db.add(config_file)
+        db.flush()
+        profile = upsert_architecture_profile(db, model, config_file, {"model_type":"gemma4", "text_config":{"num_local_experts":128,"top_k_experts":8,"moe_intermediate_size":704,"global_head_dim":256}})
+        assert profile.num_experts == 128
+        assert profile.experts_per_token == 8
+        assert profile.intermediate_size == 704
+        assert profile.head_dim == 256
+
+
 def test_extracts_mixture_of_experts_fields():
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
