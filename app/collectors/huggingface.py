@@ -71,8 +71,8 @@ class HuggingFaceCollector:
         response.raise_for_status()
         return response.json().get("siblings", [])
 
-    def fetch_small_file(self, model_id: str, path: str) -> str | None:
-        url = f"{HF_WEB}/{model_id}/raw/main/{path}"
+    def fetch_small_file(self, model_id: str, path: str, revision: str | None = None) -> str | None:
+        url = f"{HF_WEB}/{model_id}/raw/{revision or 'main'}/{path}"
         response = self.client.get(url)
         if response.status_code in (401, 403, 404):
             # Some Hub model cards/artifacts are gated or unavailable to anonymous requests.
@@ -123,7 +123,7 @@ class HuggingFaceCollector:
                         if header_error:
                             run.errors.append(header_error)
                     elif path in TEXT_ARTIFACT_NAMES or path.endswith(".safetensors.index.json"):
-                        content = self.fetch_small_file(model_id, path)
+                        content = self.fetch_small_file(model_id, path, record.revision)
                         if content is not None:
                             self._upsert_text_file(db, record, path, content, sibling)
                             if path == "config.json" or path.endswith("/config.json"):
@@ -185,7 +185,7 @@ class HuggingFaceCollector:
         return 0
 
     def _upsert_binary_tokenizer(self, db: Session, record: ModelRecord, path: str, sibling: dict[str, Any]) -> None:
-        url = f"{HF_WEB}/{record.model_id}/raw/main/{path}"
+        url = f"{HF_WEB}/{record.model_id}/raw/{record.revision or 'main'}/{path}"
         response = self.client.get(url)
         if response.status_code == 404:
             return
@@ -264,7 +264,6 @@ class HuggingFaceCollector:
                     for key, value in values.items():
                         setattr(existing, key, value)
                 tensor_count += 1
-            metadata = json.loads(model_file.metadata_json or "{}")
             metadata = json.loads(model_file.metadata_json or "{}")
             metadata.pop("header_inspection_note", None)
             metadata.update({"safetensors_header_inspected": True, "inspected_revision": revision,

@@ -36,18 +36,23 @@ class GitHubCollector:
                                    headers={"User-Agent": settings.user_agent,
                                             "Accept": "application/vnd.github+json"})
 
-    def _complete_tree(self, repo: str, tree_sha: str) -> list[dict]:
-        response = self.client.get(f"https://api.github.com/repos/{repo}/git/trees/{tree_sha}")
+    def _complete_tree(self, repo: str, tree_sha: str, prefix: str = "") -> list[dict]:
+        """Walk a Git tree without losing directory prefixes when GitHub truncates recursion."""
+        response = self.client.get(f"https://api.github.com/repos/{repo}/git/trees/{tree_sha}?recursive=1")
         response.raise_for_status()
+        payload = response.json()
+        if not payload.get("truncated"):
+            return [{**item, "path": f"{prefix}/{item.get('path','')}".strip("/")}
+                    for item in payload.get("tree", []) if item.get("type") == "blob"]
+        root = self.client.get(f"https://api.github.com/repos/{repo}/git/trees/{tree_sha}")
+        root.raise_for_status()
         completed: list[dict] = []
-        for item in response.json().get("tree", []):
+        for item in root.json().get("tree", []):
+            item_path = f"{prefix}/{item.get('path','')}".strip("/")
             if item.get("type") == "blob":
-                completed.append(item)
+                completed.append({**item, "path": item_path})
             elif item.get("type") == "tree" and item.get("sha"):
-                child = self.client.get(f"https://api.github.com/repos/{repo}/git/trees/{item['sha']}?recursive=1")
-                child.raise_for_status()
-                payload = child.json()
-                completed.extend(self._complete_tree(repo, item["sha"]) if payload.get("truncated") else payload.get("tree", []))
+                completed.extend(self._complete_tree(repo, item["sha"], item_path))
         return completed
 
     def ingest(self, db: Session, run) -> None:
@@ -67,7 +72,14 @@ class GitHubCollector:
                 paths = [x for x in tree_items if x.get("type") == "blob"
                          and relevant_path(repo, x.get("path", ""))]
                 known = set(db.scalars(select(Source.canonical_url).where(Source.publisher == repo)).all())
-                paths.sort(key=lambda x: (f"https://github.com/{repo}/blob/{branch}/{x.get('path','')}" in known, x.get("path", "")))
+                incomplete = set(db.scalars(select(Source.canonical_url).join(
+                    ResearchDocument, ResearchDocument.source_id == Source.id
+                ).where(Source.publisher == repo,
+                    (ResearchDocument.full_text == "") | (ResearchDocument.text_bytes == 0))).all())
+                paths.sort(key=lambda x: (
+                    f"https://github.com/{repo}/blob/{branch}/{x.get('path','')}" in known
+                    and f"https://github.com/{repo}/blob/{branch}/{x.get('path','')}" not in incomplete,
+                    x.get("path", "")))
                 if len(paths) > settings.max_github_files_per_repo:
                     run.errors.append(f"GitHub {repo}: {len(paths) - settings.max_github_files_per_repo} paths deferred; uncatalogued paths prioritized next run.")
                 for item in paths[:settings.max_github_files_per_repo]:
