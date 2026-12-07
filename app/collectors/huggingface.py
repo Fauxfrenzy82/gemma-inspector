@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import math
+import os
 import struct
 from typing import Any
 import httpx
@@ -27,8 +28,11 @@ TEXT_ARTIFACT_NAMES = {
 
 class HuggingFaceCollector:
     def __init__(self) -> None:
-        self.client = httpx.Client(timeout=settings.http_timeout_seconds, follow_redirects=True,
-                                   headers={"User-Agent": settings.user_agent})
+        headers = {"User-Agent": settings.user_agent}
+        token = os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_HUB_TOKEN")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        self.client = httpx.Client(timeout=settings.http_timeout_seconds, follow_redirects=True, headers=headers)
 
     def discover_models(self) -> list[dict[str, Any]]:
         # Search fully-qualified Google model namespaces. The Hub's generic
@@ -152,9 +156,6 @@ class HuggingFaceCollector:
         lfs = sibling.get("lfs") or {}
         size_bytes = int(sibling.get("size") or lfs.get("size") or 0)
         size_source = "hub_api" if size_bytes else None
-        if not size_bytes:
-            size_bytes = self._resolve_file_size(record.model_id, path, record.revision)
-            size_source = "http_head" if size_bytes else None
         previous = json.loads(existing.metadata_json or "{}") if existing else {}
         metadata = {**previous, "weights_downloaded": False,
             "inspection": "Safetensors header/index metadata only", "lfs": lfs,
@@ -164,7 +165,7 @@ class HuggingFaceCollector:
         if existing is None:
             db.add(ModelFile(model_id=record.id, path=path, file_type="safetensors_weights_reference",
                              size_bytes=size_bytes, metadata_json=json_text(metadata),
-                             source_url=f"{HF_WEB}/{record.model_id}/blob/main/{path}"))
+                             source_url=f"{HF_WEB}/{record.model_id}/blob/{record.revision or 'main'}/{path}"))
         else:
             existing.size_bytes = size_bytes
             existing.metadata_json = json_text(metadata)
@@ -186,22 +187,6 @@ class HuggingFaceCollector:
                 claim=f"The immutable checkpoint configuration for {record.model_id} declares the architecture fields recorded in the evidence excerpt.",
                 evidence_class="verified", evidence_url=evidence_url, excerpt=excerpt,
                 rationale="Verified as the contents of the checkpoint configuration artifact; this does not independently establish runtime behavior."))
-
-    def _resolve_file_size(self, model_id: str, path: str, revision: str | None) -> int:
-        """Read Hub object size from headers without downloading weight payloads."""
-        url = f"{HF_WEB}/{model_id}/resolve/{revision or 'main'}/{path}"
-        try:
-            response = self.client.head(url)
-            if response.status_code in (401, 403, 404):
-                return 0
-            response.raise_for_status()
-            for key in ("x-linked-size", "content-length"):
-                value = response.headers.get(key)
-                if value and value.isdigit():
-                    return int(value)
-        except Exception:
-            return 0
-        return 0
 
     def _upsert_binary_tokenizer(self, db: Session, record: ModelRecord, path: str, sibling: dict[str, Any]) -> None:
         url = f"{HF_WEB}/{record.model_id}/raw/{record.revision or 'main'}/{path}"
@@ -243,7 +228,15 @@ class HuggingFaceCollector:
     def _range_read(self, url: str, start: int, end: int) -> bytes:
         expected = end - start + 1
         data = bytearray()
+        self._last_range_total = None
         with self.client.stream("GET", url, headers={"Range": f"bytes={start}-{end}"}) as response:
+            content_range = response.headers.get("content-range", "")
+            if "/" in content_range and content_range.rsplit("/", 1)[-1].isdigit():
+                self._last_range_total = int(content_range.rsplit("/", 1)[-1])
+            elif response.status_code == 200:
+                content_length = response.headers.get("content-length", "")
+                if content_length.isdigit():
+                    self._last_range_total = int(content_length)
             if response.status_code not in (200, 206):
                 response.raise_for_status()
                 raise RuntimeError(f"Unexpected range response: {response.status_code}")
@@ -265,15 +258,27 @@ class HuggingFaceCollector:
             return f"Safetensors metadata missing for {record.model_id}/{path}"
         metadata = json.loads(model_file.metadata_json or "{}")
         revision = record.revision or "main"
-        if metadata.get("safetensors_header_inspected") and metadata.get("inspected_revision") == revision:
+        has_auth = bool(self.client.headers.get("Authorization"))
+        old_note = metadata.get("header_inspection_note", "")
+        if not has_auth and (metadata.get("header_availability") == "gated_or_unauthorized"
+            or "401 Unauthorized" in old_note or "403 Forbidden" in old_note or "404 Not Found" in old_note):
+            status = 401 if "401 Unauthorized" in old_note else 403 if "403 Forbidden" in old_note else 404
+            metadata.update({"header_access_status": status,
+                "header_availability": "gated_or_unauthorized" if status in (401, 403) else "not_found"})
+            model_file.metadata_json = json_text(metadata)
+            return None
+        if (metadata.get("safetensors_header_inspected") and metadata.get("inspected_revision") == revision
+            and model_file.size_bytes > 0):
             return None
         url = f"{HF_WEB}/{record.model_id}/resolve/{revision}/{path}"
         try:
             prefix = self._range_read(url, 0, 7)
+            range_total = self._last_range_total
             header_length = struct.unpack("<Q", prefix)[0]
             if header_length <= 1 or header_length > 16 * 1024 * 1024:
                 raise RuntimeError(f"Safetensors header length outside safety bound: {header_length}")
             raw_header = self._range_read(url, 8, 7 + header_length)
+            range_total = self._last_range_total or range_total
             header = json.loads(raw_header.decode("utf-8"))
             model_file = db.scalar(select(ModelFile).where(
                 ModelFile.model_id == record.id, ModelFile.path == path))
@@ -298,6 +303,11 @@ class HuggingFaceCollector:
                 tensor_count += 1
             metadata = json.loads(model_file.metadata_json or "{}")
             metadata.pop("header_inspection_note", None)
+            metadata.pop("header_access_status", None)
+            metadata.pop("header_availability", None)
+            if range_total:
+                model_file.size_bytes = range_total
+                metadata.update({"hub_size_bytes": range_total, "size_source": "content-range"})
             metadata.update({"safetensors_header_inspected": True, "inspected_revision": revision,
                              "header_bytes": header_length, "tensor_count": tensor_count,
                              "weights_downloaded": False})
@@ -318,10 +328,16 @@ class HuggingFaceCollector:
             # Store the failure as metadata rather than aborting the model catalogue.
             model_file = db.scalar(select(ModelFile).where(
                 ModelFile.model_id == record.id, ModelFile.path == path))
+            status = getattr(getattr(exc, "response", None), "status_code", None)
             if model_file is not None:
                 metadata = json.loads(model_file.metadata_json or "{}")
                 metadata["header_inspection_note"] = run_note
                 metadata["safetensors_header_inspected"] = False
+                if status in (401, 403, 404):
+                    metadata["header_access_status"] = status
+                    metadata["header_availability"] = "gated_or_unauthorized" if status in (401, 403) else "not_found"
+                    model_file.metadata_json = json_text(metadata)
+                    return None
                 model_file.metadata_json = json_text(metadata)
             return run_note
 
