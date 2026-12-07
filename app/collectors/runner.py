@@ -48,8 +48,8 @@ def ensure_research_backlog(db: Session) -> None:
 
 
 def run_ingestion(db: Session, trigger: str = "manual") -> IngestionRun:
-    ensure_research_backlog(db)
     bytes_before = database_bytes(db)
+    ensure_research_backlog(db)
     run = IngestionRun(trigger=trigger, status="running")
     run.errors = []  # transient collector accumulator; persisted as JSON below
     db.add(run)
