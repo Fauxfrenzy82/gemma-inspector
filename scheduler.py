@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -23,6 +24,15 @@ ERROR_RETRY_HOURS = int(os.getenv("INGEST_ERROR_RETRY_HOURS", "6"))
 
 def as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def rate_limit_retry_due(errors_json: str | None, now: datetime) -> bool | None:
+    """Return whether a recorded GitHub quota reset has passed; None means no reset marker."""
+    match = re.search(r"reset_epoch=(\d+)", errors_json or "")
+    if not match:
+        return None
+    retry_at = datetime.fromtimestamp(int(match.group(1)) + 60, timezone.utc)
+    return now >= retry_at
 
 
 def due_to_run() -> tuple[bool, str]:
@@ -66,6 +76,12 @@ def due_to_run() -> tuple[bool, str]:
 
         if latest.status == "interrupted":
             return True, "stale-recovery"
+        if latest.status == "completed_with_errors":
+            quota_due = rate_limit_retry_due(latest.errors_json, now)
+            if quota_due is False:
+                return False, "rate-limited"
+            if quota_due is True:
+                return True, "rate-limit-recovery"
         interval = ERROR_RETRY_HOURS if latest.status == "completed_with_errors" else INTERVAL_HOURS
         if age >= timedelta(hours=interval):
             return True, "scheduled"
