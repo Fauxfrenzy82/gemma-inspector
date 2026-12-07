@@ -28,7 +28,7 @@ class ArxivCollector:
             root = ET.fromstring(response.text)
             for entry in root.findall("a:entry", NS):
                 title = " ".join((entry.findtext("a:title", default="", namespaces=NS)).split())
-                abstract = " ".join((entry.findtext("a:summary", default="", namespaces=NS)).split())
+                abstract = " ".join((entry.findtext("a:summary", default="", namespaces=NS)).split()).replace("\x00", "")
                 arxiv_url = entry.findtext("a:id", default="", namespaces=NS)
                 published = entry.findtext("a:published", default=None, namespaces=NS)
                 authors = "; ".join(a.findtext("a:name", default="", namespaces=NS)
@@ -49,7 +49,7 @@ class ArxivCollector:
                     run.errors.append(f"arXiv PDF skipped over size limit: {pdf_url}")
                     continue
                 reader = PdfReader(io.BytesIO(pdf.content))
-                text = "\n\n".join(page.extract_text() or "" for page in reader.pages)
+                text = "\n\n".join(page.extract_text() or "" for page in reader.pages).replace("\x00", "")
                 if not text.strip():
                     text = abstract
                 size = len(text.encode("utf-8"))
