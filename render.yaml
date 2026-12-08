@@ -16,3 +16,5 @@ services:
         sync: false
       - key: INGEST_TOKEN
         generateValue: true
+      - key: AUTO_RUN_EXPERIMENTS
+        value: "true"
