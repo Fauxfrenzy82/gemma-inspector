@@ -120,8 +120,8 @@ def quality(db: Session = Depends(get_db)):
 
 
 @app.get("/api/models")
-def models(limit: int = 100, db: Session = Depends(get_db)):
-    rows = db.scalars(select(ModelRecord).order_by(ModelRecord.generation.desc(), ModelRecord.model_id).limit(min(limit, 500))).all()
+def models(limit: int = 100, offset: int = 0, db: Session = Depends(get_db)):
+    rows = db.scalars(select(ModelRecord).order_by(ModelRecord.generation.desc(), ModelRecord.model_id).offset(max(0, offset)).limit(min(max(1, limit), 500))).all()
     return [{"model_id": x.model_id, "generation": x.generation, "variant": x.variant,
              "license": x.license, "downloads": x.downloads, "likes": x.likes,
              "last_modified": x.last_modified, "source_url": x.source_url} for x in rows]
@@ -213,11 +213,11 @@ def model_architecture(model_pk: int, db: Session = Depends(get_db)):
 
 
 @app.get("/api/documents")
-def documents(limit: int = 100, kind: str | None = None, db: Session = Depends(get_db)):
+def documents(limit: int = 100, offset: int = 0, kind: str | None = None, db: Session = Depends(get_db)):
     query = select(ResearchDocument).order_by(ResearchDocument.created_at.desc())
     if kind:
         query = query.where(ResearchDocument.document_kind == kind)
-    rows = db.scalars(query.limit(min(limit, 500))).all()
+    rows = db.scalars(query.offset(max(0, offset)).limit(min(max(1, limit), 500))).all()
     return [{"id": x.id, "title": x.title, "kind": x.document_kind,
              "authors": x.authors, "published_at": x.published_at,
              "text_bytes": x.text_bytes, "source_url": x.source.canonical_url} for x in rows]
@@ -263,12 +263,12 @@ def model_detail(model_pk: int, db: Session = Depends(get_db)):
 
 
 @app.get("/api/tensors")
-def tensors(model_pk: int | None = None, limit: int = 500, db: Session = Depends(get_db)):
+def tensors(model_pk: int | None = None, limit: int = 500, offset: int = 0, db: Session = Depends(get_db)):
     query = select(TensorRecord, ModelFile, ModelRecord).join(ModelFile, TensorRecord.model_file_id == ModelFile.id).join(
         ModelRecord, ModelFile.model_id == ModelRecord.id)
     if model_pk is not None:
         query = query.where(ModelRecord.id == model_pk)
-    rows = db.execute(query.limit(min(limit, 5000))).all()
+    rows = db.execute(query.offset(max(0, offset)).limit(min(max(1, limit), 5000))).all()
     return [{"model_id": model.model_id, "file": file.path, "tensor": tensor.tensor_name,
              "dtype": tensor.dtype, "shape": tensor.shape_json,
              "estimated_parameters": tensor.estimated_parameters, "byte_offsets": tensor.byte_offsets_json}
@@ -479,15 +479,15 @@ def research_export(db: Session = Depends(get_db)):
         "schema_version": "1.0",
         "generated_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
         "overview": research_overview(db),
-        "models": models(500, db),
+        "models": models(500, 0, db),
         "architectures": architectures(500, db),
-        "documents": documents(500, None, db),
+        "documents": documents(500, 0, None, db),
         "sources": sources(500, None, db),
         "findings": findings(500, None, db),
         "experiments": experiments(500, db),
         "benchmarks": benchmarks(1000, None, db),
         "runs": runs(100, db),
-        "tensors": tensors(None, 5000, db),
+        "tensors": tensors(None, 5000, 0, db),
         "export_notes": [
             "This is a bounded research export, not a byte-for-byte PostgreSQL backup.",
             "Full document text is available through /api/documents/{id}.",
