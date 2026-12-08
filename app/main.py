@@ -309,6 +309,34 @@ def experiments(limit: int = 100, db: Session = Depends(get_db)):
             for x in rows]
 
 
+@app.get("/api/experiments/{experiment_pk}")
+def experiment_detail(experiment_pk: int, db: Session = Depends(get_db)):
+    record = db.get(Experiment, experiment_pk)
+    if record is None:
+        raise HTTPException(404, "Experiment not found")
+    return {
+        "id": record.id,
+        "key": record.experiment_key,
+        "type": record.experiment_type,
+        "status": record.status,
+        "hypothesis": record.hypothesis,
+        "protocol": record.protocol_json,
+        "environment": record.environment_json,
+        "started_at": record.started_at,
+        "finished_at": record.finished_at,
+        "result_summary": record.result_summary,
+        "artifact_uri": record.artifact_uri,
+    }
+
+
+@app.post("/api/experiments/run")
+def execute_experiments(authorization: str | None = Header(default=None),
+                        db: Session = Depends(get_db)):
+    authorize(authorization)
+    from app.services.experiments import run_experiments
+    return {"results": run_experiments(db, force=True)}
+
+
 @app.get("/api/benchmarks")
 def benchmarks(limit: int = 200, model_pk: int | None = None, db: Session = Depends(get_db)):
     query = select(BenchmarkResult).order_by(BenchmarkResult.run_at.desc())
