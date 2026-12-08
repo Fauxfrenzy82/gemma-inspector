@@ -343,6 +343,20 @@ def _layer_schedule(db):
     counts = Counter(layer_types)
     full = [i for i, kind in enumerate(layer_types) if kind == "full_attention"]
     sliding = [i for i, kind in enumerate(layer_types) if kind == "sliding_attention"]
+    record_tensors = tensors(db, record)
+    value_projection_layers = sorted({
+        int(match.group(1)) for tensor, _file in record_tensors
+        if tensor.tensor_name.endswith("v_proj.weight")
+        for match in [re.search(r"layers\.(\d+)\.", tensor.tensor_name)]
+        if match
+    })
+    missing_value_projection_layers = sorted(set(range(len(layer_types))) - set(value_projection_layers))
+    implementation_doc = docs(db, MODEL_SOURCE)
+    implementation_text = implementation_doc.full_text if implementation_doc else ""
+    alternative_attention_source_present = (
+        "config.attention_k_eq_v and not self.is_sliding" in implementation_text
+        and "if not self.use_alternative_attention" in implementation_text
+    )
     return {
         "configured_layers": text.get("num_hidden_layers"),
         "layer_type_entries": len(layer_types),
@@ -358,6 +372,11 @@ def _layer_schedule(db):
         "num_attention_heads": text.get("num_attention_heads"),
         "num_key_value_heads": text.get("num_key_value_heads"),
         "num_global_key_value_heads": text.get("num_global_key_value_heads"),
+        "attention_k_eq_v": text.get("attention_k_eq_v"),
+        "value_projection_layers": value_projection_layers,
+        "missing_value_projection_layers": missing_value_projection_layers,
+        "missing_value_projections_match_full_attention_layers": missing_value_projection_layers == full,
+        "alternative_attention_semantics_found_in_implementation": alternative_attention_source_present,
         "rope_parameters": text.get("rope_parameters"),
         "config_layer_count_matches_schedule": len(layer_types) == text.get("num_hidden_layers"),
         "interpretation": "Layer schedule and rotary/head geometry are read from the stored model config, not inferred from runtime traces."
