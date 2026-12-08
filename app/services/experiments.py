@@ -131,7 +131,7 @@ def _moe(db: Session) -> dict:
             continue
         layer = int(match.group(1))
         if any(x in name for x in ("router.proj.weight", "experts.gate_up_proj", "experts.down_proj")):
-            by_layer.setdefault(layer, set()).add(name.rsplit(".", 1)[-1])
+            by_layer.setdefault(layer, set()).add(name)
             try:
                 shapes.setdefault(name.split("layers.", 1)[1].split(".", 1)[1], set()).add(
                     tuple(json.loads(tensor.shape_json))
