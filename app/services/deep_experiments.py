@@ -223,10 +223,15 @@ def _moe_parameter_accounting(db):
                ("experts.gate_up_proj", "experts.down_proj", "router.proj.weight")):
             shape = json.loads(t.shape_json)
             if len(shape) >= 2:
-                found[t.tensor_name.rsplit(".", 1)[-1]] = shape
+                found[t.tensor_name] = shape
                 match = re.search(r"layers\.(\d+)\.", t.tensor_name)
                 if match:
-                    layer_count.setdefault(int(match.group(1)), set()).add(t.tensor_name.rsplit(".",1)[-1])
+                    category = ("router" if t.tensor_name.endswith("router.proj.weight")
+                                else "gate_up_proj" if t.tensor_name.endswith("experts.gate_up_proj")
+                                else "down_proj" if t.tensor_name.endswith("experts.down_proj")
+                                else None)
+                    if category:
+                        layer_count.setdefault(int(match.group(1)), set()).add(category)
     complete = [i for i, names in layer_count.items()
                 if {"gate_up_proj", "down_proj", "proj.weight"}.issubset(names)]
     def product(xs):
