@@ -233,7 +233,7 @@ def _moe_parameter_accounting(db):
                     if category:
                         layer_count.setdefault(int(match.group(1)), set()).add(category)
     complete = [i for i, names in layer_count.items()
-                if {"gate_up_proj", "down_proj", "proj.weight"}.issubset(names)]
+                if {"gate_up_proj", "down_proj", "router"}.issubset(names)]
     def product(xs):
         out = 1
         for x in xs: out *= int(x)
@@ -251,13 +251,13 @@ def _moe_parameter_accounting(db):
         "layers_with_all_three_moe_tensor_families": len(complete),
         "representative_shapes": representative,
         "representative_tensor_elements": {k: product(v) for k, v in representative.items()},
-        "expert_matrix_parameter_elements_per_layer": sum(
+        "expert_matrix_elements_all_experts_per_layer": sum(
             product(representative[k]) for k in ("gate_up_proj", "down_proj")
             if k in representative
         ),
-        "all_expert_matrix_elements_per_layer": (
+        "expert_matrix_elements_per_expert_per_layer": (
             sum(product(representative[k]) for k in ("gate_up_proj", "down_proj")
-                if k in representative) * (profile.num_experts or 0)
+                if k in representative) // profile.num_experts
             if profile and profile.num_experts else None
         ),
         "warning": "Element counts are shape arithmetic, not active-parameter counts or observed router usage."
