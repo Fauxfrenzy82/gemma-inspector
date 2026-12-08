@@ -444,6 +444,59 @@ def create_finding(payload: FindingInput, authorization: str | None = Header(def
     return {"id": record.id, "claim_key": record.claim_key, "evidence_class": record.evidence_class}
 
 
+@app.get("/api/research/overview")
+def research_overview(db: Session = Depends(get_db)):
+    latest = db.scalar(select(IngestionRun).order_by(IngestionRun.started_at.desc()).limit(1))
+    return {
+        "project": "Gemma Research Atlas",
+        "generated_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+        "evidence_policy": ["verified", "officially_documented", "experimentally_observed", "inferred", "unknown"],
+        "scope": "Public Gemma model metadata, configurations, tensor headers, source documents, implementation references and research experiments. Does not imply access to private training data or full remote weight payloads.",
+        "counts": {
+            "models": db.scalar(select(func.count()).select_from(ModelRecord)) or 0,
+            "sources": db.scalar(select(func.count()).select_from(Source)) or 0,
+            "documents": db.scalar(select(func.count()).select_from(ResearchDocument)) or 0,
+            "architectures": db.scalar(select(func.count()).select_from(ArchitectureProfile)) or 0,
+            "model_files": db.scalar(select(func.count()).select_from(ModelFile)) or 0,
+            "tensors": db.scalar(select(func.count()).select_from(TensorRecord)) or 0,
+            "findings": db.scalar(select(func.count()).select_from(EvidenceFinding)) or 0,
+            "experiments": db.scalar(select(func.count()).select_from(Experiment)) or 0,
+            "benchmarks": db.scalar(select(func.count()).select_from(BenchmarkResult)) or 0,
+            "ingestion_runs": db.scalar(select(func.count()).select_from(IngestionRun)) or 0,
+        },
+        "storage": {"database_bytes": database_bytes(db), "budget_bytes": settings.storage_budget_bytes},
+        "latest_ingestion": {"id": latest.id, "status": latest.status, "started_at": latest.started_at,
+                             "finished_at": latest.finished_at, "bytes_added": latest.bytes_added} if latest else None,
+        "links": {name: f"/api/{name}" for name in ["stats", "quality", "models", "architectures", "tensors", "documents", "sources", "findings", "experiments", "benchmarks", "runs"]},
+        "limits": {"default_list_limit": 100, "max_tensors_per_request": 5000, "export_is_curated_not_a_database_backup": True},
+    }
+
+
+@app.get("/api/research/export")
+def research_export(db: Session = Depends(get_db)):
+    # Curated read-only export; full document text and model-file contents remain available via detail endpoints.
+    return {
+        "schema_version": "1.0",
+        "generated_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+        "overview": research_overview(db),
+        "models": models(500, db),
+        "architectures": architectures(500, db),
+        "documents": documents(500, None, db),
+        "sources": sources(500, None, db),
+        "findings": findings(500, None, db),
+        "experiments": experiments(500, db),
+        "benchmarks": benchmarks(1000, None, db),
+        "runs": runs(100, db),
+        "tensors": tensors(None, 5000, db),
+        "export_notes": [
+            "This is a bounded research export, not a byte-for-byte PostgreSQL backup.",
+            "Full document text is available through /api/documents/{id}.",
+            "Tensor inventory is capped at 5,000 rows per export; use model_pk filters and /api/tensors for scoped retrieval.",
+            "All claims must retain their evidence class and source URL.",
+        ],
+    }
+
+
 @app.get("/", response_class=HTMLResponse)
 def dashboard():
     return HTMLResponse(f"""<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>{settings.app_name}</title><style>
