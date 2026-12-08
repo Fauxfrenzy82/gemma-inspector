@@ -5,17 +5,28 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+
+# Keep one heartbeat job active at a time. Each run spans four minutes and
+# pings once per minute, leaving a small margin before the next five-minute tick.
 concurrency:
   group: render-heartbeat
-  cancel-in-progress: true
+  cancel-in-progress: false
+
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
-      - name: Verify Render liveness and database readiness
+      - name: Keep the Render web service awake
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error --max-time 30 --retry 5 --retry-all-errors --retry-delay 8             "https://gemma-inspector.onrender.com/health"
-          curl --fail --silent --show-error --max-time 45 --retry 5 --retry-all-errors --retry-delay 8             "https://gemma-inspector.onrender.com/ready"
+          for attempt in 1 2 3 4; do
+            echo "Heartbeat ${attempt}/4 at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            curl --fail --silent --show-error --max-time 30 \
+              --retry 2 --retry-all-errors --retry-delay 5 \
+              "https://gemma-inspector.onrender.com/health"
+            if [ "$attempt" -lt 4 ]; then
+              sleep 60
+            fi
+          done
