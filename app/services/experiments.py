@@ -341,7 +341,7 @@ def main() -> None:
     with SessionLocal() as db:
         results = run_experiments(db)
         from app.services.deep_experiments import run_deep_experiments
-        deep_results = run_deep_experiments(db)
+        deep_results = run_deep_experiments(db, force=True)
         print(json.dumps({"baseline": results, "deep": deep_results},
                          ensure_ascii=False, default=str))
 
