@@ -128,7 +128,11 @@ def _source_test_map(db):
     test_methods = [n.name for n in ast.walk(test_tree)
                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                     and n.name.startswith("test_")]
-    assertions = sum(1 for n in ast.walk(test_tree) if isinstance(n, ast.Assert))
+    assertions = sum(
+        1 for n in ast.walk(test_tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+        and n.func.attr.startswith("assert")
+    ) + sum(1 for n in ast.walk(test_tree) if isinstance(n, ast.Assert))
     fixtures = sorted({n.id for n in ast.walk(test_tree)
                        if isinstance(n, ast.Name) and n.id in
                        {"config", "input_ids", "pixel_values", "attention_mask",
