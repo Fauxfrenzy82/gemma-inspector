@@ -74,7 +74,7 @@ def _graph(db: Session) -> dict:
     component_counts: dict[str, int] = {}
     for tensor, _file in rows:
         name = tensor.tensor_name
-        match = re.search(r"(?:language_model\\.)?layers\\.(\\d+)\\.", name)
+        match = re.search(r"(?:language_model\.)?layers\.(\d+)\.", name)
         if match:
             layer = int(match.group(1))
             groups = layer_map.setdefault(layer, set())
@@ -94,7 +94,7 @@ def _graph(db: Session) -> dict:
     ]
     source = _source_doc(db, IMPLEMENTATION_URL)
     source_text = source.full_text if source else ""
-    classes = re.findall(r"^class\\s+([A-Za-z_][A-Za-z0-9_]*)", source_text, re.M)
+    classes = re.findall(r"^class\s+([A-Za-z_][A-Za-z0-9_]*)", source_text, re.M)
     return {
         "scope": "static tensor-name to layer/component reconstruction",
         "model": model.model_id,
@@ -126,7 +126,7 @@ def _moe(db: Session) -> dict:
     shapes: dict[str, set[tuple[int, ...]]] = {}
     for tensor, _file in rows:
         name = tensor.tensor_name
-        match = re.search(r"layers\\.(\\d+)\\.", name)
+        match = re.search(r"layers\.(\d+)\.", name)
         if not match:
             continue
         layer = int(match.group(1))
