@@ -243,11 +243,16 @@ def _moe_parameter_accounting(db):
         for x in xs: out *= int(x)
         return out
     representative = {}
-    for suffix in ("gate_up_proj", "down_proj", "proj.weight"):
+    exact_suffixes = {
+        "gate_up_proj": "experts.gate_up_proj",
+        "down_proj": "experts.down_proj",
+        "router_proj": "router.proj.weight",
+    }
+    for label, suffix in exact_suffixes.items():
         candidates = [(t, f) for t, f in tensors(db, record)
                       if t.tensor_name.endswith(suffix)]
         if candidates:
-            representative[suffix] = json.loads(candidates[0][0].shape_json)
+            representative[label] = json.loads(candidates[0][0].shape_json)
     return {
         "config_experts": profile.num_experts if profile else None,
         "config_top_k": profile.experts_per_token if profile else None,
@@ -328,6 +333,37 @@ def _variant_matrix(db):
     return {"variant_matrix": rows, "present_variants": sum(x["present"] for x in rows)}
 
 
+
+def _layer_schedule(db):
+    record = model(db)
+    config = json_file(db, record, "config.json") or {}
+    text = config.get("text_config") or config
+    layer_types = text.get("layer_types") or []
+    from collections import Counter
+    counts = Counter(layer_types)
+    full = [i for i, kind in enumerate(layer_types) if kind == "full_attention"]
+    sliding = [i for i, kind in enumerate(layer_types) if kind == "sliding_attention"]
+    return {
+        "configured_layers": text.get("num_hidden_layers"),
+        "layer_type_entries": len(layer_types),
+        "layer_type_counts": dict(counts),
+        "full_attention_layer_indices": full,
+        "sliding_attention_layer_indices": sliding,
+        "full_attention_periodicity": (
+            [full[i+1]-full[i] for i in range(len(full)-1)] if len(full)>1 else []
+        ),
+        "sliding_window": text.get("sliding_window"),
+        "global_head_dim": text.get("global_head_dim"),
+        "local_head_dim": text.get("head_dim"),
+        "num_attention_heads": text.get("num_attention_heads"),
+        "num_key_value_heads": text.get("num_key_value_heads"),
+        "num_global_key_value_heads": text.get("num_global_key_value_heads"),
+        "rope_parameters": text.get("rope_parameters"),
+        "config_layer_count_matches_schedule": len(layer_types) == text.get("num_hidden_layers"),
+        "interpretation": "Layer schedule and rotary/head geometry are read from the stored model config, not inferred from runtime traces."
+    }
+
+
 def _numerical_invariants(_db):
     # Synthetic vectors/matrices only; no Gemma checkpoint weights are loaded.
     def softmax(xs):
@@ -382,6 +418,7 @@ RUNNERS = {
     "gemma4-moe-parameter-accounting-v1": _moe_parameter_accounting,
     "gemma4-multimodal-token-protocol-v1": _modality_protocol,
     "gemma4-five-variant-config-matrix-v1": _variant_matrix,
+    "gemma4-layer-schedule-pattern-v1": _layer_schedule,
     "gemma4-numerical-kernel-invariants-v1": _numerical_invariants,
 }
 
@@ -396,6 +433,7 @@ def seed_deep_experiments(db: Session):
         "gemma4-moe-parameter-accounting-v1": ("moe_parameter_accounting", "What is the exact expert matrix element count implied by checkpoint shapes and configuration?"),
         "gemma4-multimodal-token-protocol-v1": ("multimodal_protocol", "How do model config, tokenizer special tokens, chat template and unified processors fit together?"),
         "gemma4-five-variant-config-matrix-v1": ("variant_matrix", "What configuration differences exist across the five principal Gemma 4 variants?"),
+        "gemma4-layer-schedule-pattern-v1": ("layer_schedule", "What exact full/sliding attention schedule and rotary geometry are encoded in the Gemma 4 26B-A4B configuration?"),
         "gemma4-numerical-kernel-invariants-v1": ("numerical_invariants", "Do reference softmax, top-k, RMSNorm and rotary-position kernels satisfy their mathematical invariants?"),
     }
     for key, (kind, hypothesis) in plans.items():
